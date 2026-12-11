@@ -2,6 +2,9 @@ name = "simplicity2lean"
 version = "0.1.0"
 defaultTargets = ["Simplicity2Lean"]
 
+[leanOptions]
+autoImplicit = false
+
 # Pure-Init Lean package (zero Mathlib, zero Aeneas, zero Hax).
 # Will add `[[require]]` on rust4simplicity's pure-Init spec package once
 # rust4simplicity completes its spec/jet/codec stack.

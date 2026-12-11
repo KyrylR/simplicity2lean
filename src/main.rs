@@ -5,9 +5,7 @@ const USAGE: &str = "\
 Usage: simplicity2lean <command> [args...]
 
 Commands:
-  check    Run static analysis (Q1-Q7) and consensus smoke checks
   extract  Extract Lean 4 skeleton, CMR certificates, and liveness stubs
-  verify   Check drift, static gates, Lean proofs, and axiom hygiene
   --help   Print this help message
 ";
 
@@ -22,9 +20,9 @@ fn main() -> ExitCode {
             println!("simplicity2lean {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Some(cmd @ ("check" | "extract" | "verify")) => {
+        Some("extract") => {
             eprintln!(
-                "simplicity2lean {cmd}: not yet wired (waiting on rust4simplicity spec/jet completion)"
+                "simplicity2lean extract: not yet wired (waiting on rust4simplicity spec/jet completion)"
             );
             ExitCode::from(2)
         }

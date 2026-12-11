@@ -17,38 +17,42 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: "1.85.0"
           components: rustfmt, clippy
 
-      - name: Install elan & pinned Lean toolchain
+      - name: Install pinned elan & Lean toolchain
         run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain none
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -sSfL -o "$tmp/elan.tar.gz" \
+            https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          printf '%s  %s\n' \
+            797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4 \
+            "$tmp/elan.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/elan.tar.gz" -C "$tmp"
+          "$tmp/elan-init" -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(cat lean/lean-toolchain)"
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            target
-            lean/.lake/build
-          key: build-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ github.sha }}
-          restore-keys: |
-            build-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
-
-      - name: Rust checks
+      - name: Install pinned just
         run: |
-          cargo fmt --all -- --check
-          cargo build --all-targets --locked
-          cargo test --all-targets --locked
-          cargo clippy --all-targets --locked -- -D warnings
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -sSfL -o "$tmp/just.tar.gz" \
+            https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz
+          printf '%s  %s\n' \
+            409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e \
+            "$tmp/just.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$tmp/just.tar.gz" -C "$tmp" just
+          install -m 0755 "$tmp/just" "$HOME/.local/bin/just"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Lean build & kernel hygiene audit
-        run: |
-          (cd lean && lake build --wfail)
-          ./scripts/lean-audit.sh lean Simplicity2Lean Simplicity2Lean Simplicity2Lean
+      - name: Run checks
+        run: just check

@@ -1,16 +1,18 @@
 # simplicity2lean
 
-Translation-validation extractor and static analyzer for
-[Simplicity](https://simplicity-lang.org/) / SimplicityHL contracts, targeting
-Lean 4 against [`rust4simplicity`](https://github.com/KyrylR/rust4simplicity)'s
-pure-`Init` Simplicity specification.
+Minimal Lean 4 translation-validation extractor and contract-verification
+toolkit for [Simplicity](https://simplicity-lang.org/) / SimplicityHL contracts,
+backed by [`rust4simplicity`](https://github.com/KyrylR/rust4simplicity)'s
+pure-`Init` `SimplicityCore.Spec`.
 
 ## Idea
 
-Compile SimplicityHL (`simc`) as usual, then extract the compiled Simplicity
-DAG into Lean 4 and verify business-logic safety (`Policy ∨ Clash`) and
-spend-path liveness directly against `rust4simplicity`'s `SimplicityCore.Spec`
-with a kernel-checked CMR certificate.
+Compile SimplicityHL (`simc`) as usual, extract the compiled Simplicity DAG
+into Lean 4, and prove business-logic safety (`Certified`) and spend-path
+liveness (`Live`) directly against `rust4simplicity`'s `SimplicityCore.Spec`
+with a kernel-checked CMR certificate. A single generic kernel theorem
+(`certified_sound`) upgrades `Certified` to universal on-chain soundness
+(`Policy ∨ Collision`).
 
 This applies Track B's translation-validation philosophy to smart contracts:
 **SimplicityHL (`simc`) and `simplicity2lean` stay completely outside the TCB**
@@ -20,23 +22,23 @@ This applies Track B's translation-validation philosophy to smart contracts:
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Rust CLI (`simplicity2lean`: `check`, `extract`, `verify`) and report types |
+| `src/` | Minimal Rust CLI (`simplicity2lean extract`) |
 | `lean/` | Pure-`Init` Lean 4 contract kernel (`Simplicity2Lean`, zero Mathlib/Aeneas/Hax) |
-| `examples/` | Formally verified SimplicityHL business-logic contracts |
-| `scripts/lean-audit.sh` | Kernel axiom audit, orphan-module check, and source lint |
+| `examples/` | Formally verified SimplicityHL contract inputs (`.simf` / `.args`) |
+| `scripts/lean-audit.sh` | Data-mode Lean kernel hygiene audit + `leanchecker` replay |
 | `justfile` | Local and CI verification entrypoints |
 
 ## Status
 
 Initial repository skeleton. Waiting on
-[`rust4simplicity`](https://github.com/KyrylR/rust4simplicity) to finish its
-pure-`Init` spec package, Elements jets, and codec before wiring extraction,
-`Skel`/`Wp`/`Bridge`, static-analysis queries (`Q1–Q7`), and verified examples.
+[`rust4simplicity`](https://github.com/KyrylR/rust4simplicity) to complete its
+standalone pure-`Init` spec package and Elements jets before wiring `extract`,
+`Skel`/`Agree`/`Wp`/`Bridge`/`Certified`, and the verified example contracts.
 
 ## Usage
 
 ```sh
-just check   # cargo fmt, build, test, clippy + lake build --wfail + Lean kernel audit
+just check   # cargo fmt, build, test, clippy + two-phase Lean build, data-mode audit, leanchecker
 ```
 
 ## License

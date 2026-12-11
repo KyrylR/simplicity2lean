@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-check: rust lean verify-hygiene
+check: rust verify-hygiene
 
 rust:
     cargo fmt --all -- --check
@@ -12,7 +12,7 @@ lean:
     cd lean && lake build --wfail
 
 verify-hygiene:
-    ./scripts/lean-audit.sh lean Simplicity2Lean Simplicity2Lean Simplicity2Lean
+    ./scripts/lean-audit.sh lean
 
 fix:
     cargo clippy --all-targets --locked --fix --allow-dirty --allow-staged
