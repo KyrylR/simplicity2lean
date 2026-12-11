@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install elan & pinned Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean/lean-toolchain)"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target
+            lean/.lake/build
+          key: build-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            build-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+
+      - name: Rust checks
+        run: |
+          cargo fmt --all -- --check
+          cargo build --all-targets --locked
+          cargo test --all-targets --locked
+          cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Lean build & kernel hygiene audit
+        run: |
+          (cd lean && lake build --wfail)
+          ./scripts/lean-audit.sh lean Simplicity2Lean Simplicity2Lean Simplicity2Lean

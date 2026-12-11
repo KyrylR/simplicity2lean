@@ -1,0 +1,9 @@
+[package]
+name = "simplicity2lean"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0 OR MIT"
+
+[lints.rust]
+unsafe_code = "forbid"
