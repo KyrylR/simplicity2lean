@@ -2,8 +2,11 @@
 name = "simplicity2lean"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dependencies]
+simplicity-lang = { git = "https://github.com/KyrylR/rust4simplicity", rev = "9eeaf522965ef76a139deebbbdba6f923a1adcde", default-features = false, features = ["elements", "base64"] }
