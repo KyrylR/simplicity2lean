@@ -14,6 +14,9 @@ lean:
 verify-hygiene:
     ./scripts/lean-audit.sh lean
 
+verify thm cmr:
+    ./scripts/lean-audit.sh verify lean {{ quote(thm) }} {{ quote(cmr) }}
+
 fix:
     cargo clippy --all-targets --locked --fix --allow-dirty --allow-staged
     cargo fmt --all
