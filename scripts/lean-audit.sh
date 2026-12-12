@@ -19,9 +19,11 @@ snapshot_trusted_artifacts() {
         [[ -f "$PWD/${policy_rel}.lean" && -f "$lib/${policy_rel}.olean" ]] ||
             die "missing audited Policy source or olean for $policy_target"
     fi
+    local tc_lib
+    tc_lib="$(dirname -- "$init_dir")"
     {
         "${digest[@]}" \
-            "$script_path" "$lean_bin" "$checker_bin" \
+            "$script_path" "$lean_bin" "$lake_bin" "$checker_bin" \
             "$PWD/lakefile.toml" "$PWD/lake-manifest.json" "$PWD/lean-toolchain" \
             "$PWD/Simplicity2Lean.lean" \
             "$spec_pkg/lakefile.toml" "$spec_src/SimplicityCore/Spec.lean" \
@@ -29,6 +31,8 @@ snapshot_trusted_artifacts() {
         if [[ -n $policy_rel ]]; then
             "${digest[@]}" "$PWD/${policy_rel}.lean" "$lib/${policy_rel}.olean"
         fi
+        find "$tc_lib" -maxdepth 2 -type f \( -name '*.dylib' -o -name '*.so' -o -name '*.so.*' \) \
+            -exec "${digest[@]}" {} +
         find "$PWD/Simplicity2Lean" "$spec_src/SimplicityCore/Spec" -type f -name '*.lean' \
             -exec "${digest[@]}" {} +
         find "$lib/Simplicity2Lean" "$spec/SimplicityCore/Spec" "$init_dir/Init" -type f \
@@ -37,17 +41,21 @@ snapshot_trusted_artifacts() {
     } | sort
 }
 
-check_no_shadow_libs() {
-    local d p extra_parts
+check_workspace_hygiene() {
+    local d p bad
     for d in "$lib" "$spec"; do
         for p in Init Std Lean Lake; do
-            if [[ -e "$d/$p" || -e "$d/$p.olean" || -e "$d/$p.olean.server" || -e "$d/$p.olean.private" ]]; then
+            if [[ -L "$d/$p" || -e "$d/$p" || -L "$d/$p.olean" || -e "$d/$p.olean" || \
+                  -L "$d/$p.olean.server" || -e "$d/$p.olean.server" || \
+                  -L "$d/$p.olean.private" || -e "$d/$p.olean.private" ]]; then
                 die "forbidden shadowing artifact for $p under $d"
             fi
         done
         if [[ -d "$d" ]]; then
-            extra_parts=$(find "$d" -type f \( -name '*.olean.server' -o -name '*.olean.private' \) -print -quit)
-            [[ -z $extra_parts ]] || die "forbidden extra olean part: $extra_parts"
+            bad=$(find "$d" -type l -print -quit)
+            [[ -z $bad ]] || die "forbidden symlink in lean build tree: $bad"
+            bad=$(find "$d" \( -name '*.olean.server' -o -name '*.olean.private' \) -print -quit)
+            [[ -z $bad ]] || die "forbidden extra olean part: $bad"
         fi
     done
 }
@@ -111,11 +119,12 @@ main() {
               "$PWD/.lake/build/ir/${policy_rel}".*
     fi
     lake build --wfail SimplicityCore.Spec Simplicity2Lean ${policy_target:+"$policy_target"}
-    local lean_bin checker_bin init_dir
+    local lean_bin lake_bin checker_bin init_dir
     lean_bin=$(lake env which lean)
+    lake_bin=$(command -v lake)
     checker_bin=$(lake env which leanchecker)
     init_dir=$(lake env lean --print-libdir)
-    check_no_shadow_libs
+    check_workspace_hygiene
     local before after
     before=$(snapshot_trusted_artifacts)
     [[ -n $before ]] || die "no trusted Lean artifacts"
@@ -124,7 +133,7 @@ main() {
     # (skipped in --no-build mode for split-trust-domain verification).
     if [[ $no_build == 0 ]]; then
         lake build --wfail ${target:+"$target"}
-        check_no_shadow_libs
+        check_workspace_hygiene
         after=$(snapshot_trusted_artifacts)
         [[ $before == "$after" ]] || die "trusted Lean sources, artifacts, or toolchain changed during build"
     fi
@@ -137,6 +146,28 @@ open Lean
 
 private def trustedPrefix (m : Name) : Bool :=
   [`Init, `SimplicityCore, `Simplicity2Lean].any (·.isPrefixOf m)
+
+private def isIdentStart (c : Char) : Bool := c.isAlpha && c.val < 128 || c == '_'
+private def isIdentCont (c : Char) : Bool := (c.isAlphanum && c.val < 128) || c == '_'
+
+private def plainComponent (s : String) : Bool :=
+  !s.isEmpty && s != "_" &&
+    match s.toList with
+    | c :: cs => isIdentStart c && cs.all isIdentCont
+    | [] => false
+
+-- Require strict ASCII identifier components (rejecting guillemets, _hyg unescaping,
+-- dots inside components, and control/newline characters) and return relative path segments.
+private def plainModuleParts : Name → Option (List String)
+  | .anonymous => some []
+  | .str p s =>
+    if plainComponent s then (plainModuleParts p).map (· ++ [s]) else none
+  | .num _ _ => none
+
+private def sanitizeLine (s : String) : IO String := do
+  if s.any (fun c => c == '\n' || c == '\r') then
+    throw <| IO.userError "forbidden newline in audit output"
+  return s
 
 private def owner (env : Environment) (c : Name) : IO Name := do
   let some i := env.getModuleIdxFor? c | throw <| IO.userError s!"missing owner for {c}"
@@ -200,8 +231,8 @@ private def checkContract (env : Environment) (trusted : NameHashSet)
   checkPolicyImports env trusted policy
   let pdecls ← policyDecls env policy p
   return #[
-    s!"verified: {thm} : ElementsCertified {h} _ {p}",
-    s!"policy declarations ({policy}): {String.intercalate ", " (pdecls.toList.map toString)}"
+    ← sanitizeLine s!"verified: {thm} : ElementsCertified {h} _ {p}",
+    ← sanitizeLine s!"policy declarations ({policy}): {String.intercalate ", " (pdecls.toList.map toString)}"
   ]
 
 -- Check a single ConstantInfo directly (never relying solely on env.find?) and enqueue its deps.
@@ -253,7 +284,7 @@ def main (args : List String) : IO Unit := do
   let sysroot ← IO.FS.realPath (← getLibDir (← findSysroot))
   let buildLibDir ← IO.FS.realPath lib
   let specLibDir ← IO.FS.realPath spec
-  let mut declared : Std.HashMap Name ConstantInfo := {}
+  let mut declared : Std.HashMap Name (Bool × ConstantInfo) := {}
   let mut declCount := 0
   let mut roots := #[]
   let mut untrusted := #[]
@@ -271,7 +302,10 @@ def main (args : List String) : IO Unit := do
         if modSeen.contains c then
           throw <| IO.userError s!"{m}: duplicate constant within module {c}"
         modSeen := modSeen.insert c
-        if let some prev := declared.get? c then
+        if let some (prevTrusted, prev) := declared.get? c then
+          -- Never allow any duplicate involving an untrusted module (closing Acc.rec / replay skips).
+          unless prevTrusted && isTrusted do
+            throw <| IO.userError s!"{m}: duplicate constant declaration involving untrusted module {c}"
           match prev, ci with
           | .thmInfo p, .thmInfo q =>
             unless p.levelParams == q.levelParams && p.type == q.type do
@@ -280,20 +314,31 @@ def main (args : List String) : IO Unit := do
             throw <| IO.userError s!"{m}: duplicate constant declaration {c}"
         -- Audit each module's own ConstantInfo directly so shadowing cannot hide axioms.
         roots := roots ++ (← checkInfo env m c ci)
-      declared := declared.insert c ci
+      declared := declared.insert c (isTrusted, ci)
     if trustedPrefix m && !isTrusted then
       throw <| IO.userError s!"planted module under trusted prefix: {m}"
     unless verify || isTrusted || mods.contains m do
       throw <| IO.userError s!"forbidden module in transitive closure: {m}"
     let dir := if isInit then sysroot else if isSpec then specLibDir else buildLibDir
-    let path ← IO.FS.realPath (← findOLean m)
+    let rawPath ← findOLean m
+    let path ← IO.FS.realPath rawPath
     unless path.toString.startsWith (dir.toString ++ "/") do
       throw <| IO.userError s!"{m}: resolved outside {dir} ({path})"
     if isInit then continue
+    -- Require exact ASCII module components and exact case-sensitive canonical .olean path
+    -- so leanchecker replays the exact file audited here (closing symlink/_hyg/case decoys).
+    let some parts := plainModuleParts m |
+      throw <| IO.userError s!"{m}: non-canonical module name forbidden"
+    if parts.isEmpty then
+      throw <| IO.userError s!"{m}: empty module name forbidden"
+    let expected := s!"{dir}/{String.intercalate "/" parts}.olean"
+    unless path.toString == expected do
+      throw <| IO.userError s!"{m}: non-canonical olean path ({path} != {expected})"
     if md.isModule then throw <| IO.userError s!"{m}: module system forbidden"
-    for ext in #[".server", ".private"] do
-      if ← System.FilePath.pathExists ⟨path.toString ++ ext⟩ then
-        throw <| IO.userError s!"{m}: forbidden extra olean part {path}{ext}"
+    for p in #[rawPath, path] do
+      for ext in #[".server", ".private"] do
+        if ← System.FilePath.pathExists ⟨p.toString ++ ext⟩ then
+          throw <| IO.userError s!"{m}: forbidden extra olean part {p}{ext}"
     if isTrusted then
       for imp in md.imports do
         unless trusted.contains imp.module do throw <| IO.userError s!"{m}: forbidden import {imp.module}"
@@ -305,11 +350,11 @@ def main (args : List String) : IO Unit := do
   let mut msgs := #[]
   if verify then msgs := msgs ++ (← checkContract env trusted specMod policyMod thm.toName cmr)
   let reachable ← auditDecls env roots
-  msgs := msgs.push s!"kernel audit passed: {declCount} declarations, {reachable} reachable"
+  msgs := msgs.push (← sanitizeLine s!"kernel audit passed: {declCount} declarations, {reachable} reachable")
   if verify then
-    msgs := msgs.push s!"untrusted modules replayed: {String.intercalate ", " (untrusted.toList.map toString)}"
+    msgs := msgs.push (← sanitizeLine s!"untrusted modules replayed: {String.intercalate ", " (untrusted.toList.map toString)}")
     for m in untrusted do
-      if m != specMod then IO.println s!"MOD {m}"
+      if m != specMod then IO.println s!"MOD {← sanitizeLine m.toString}"
   for msg in msgs do IO.println s!"MSG {msg}"
 LEAN
     ) || { echo "$out" >&2; exit 1; }

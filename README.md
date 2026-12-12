@@ -41,8 +41,9 @@ backed by [`rust4simplicity`](https://github.com/KyrylR/rust4simplicity)
   `.olean.private`) into a clean workspace holding the reviewed `Policy.lean`,
   and run `./scripts/lean-audit.sh verify --no-build lean <Thm> <cmr-hex>`
   (which deletes any stale `Policy.olean`, rebuilds `<Contract>.Policy` from
-  the local `Policy.lean`, rejects duplicate declarations or extra `.olean`
-  parts, audits every non-`Init` module, and replays them in `leanchecker`).
+  the local `Policy.lean`, rejects symlinks, non-canonical module/file names,
+  extra `.olean` parts, and any duplicate declarations involving untrusted
+  modules, audits every non-`Init` module, and replays them in `leanchecker`).
 
 ## Layout
 
