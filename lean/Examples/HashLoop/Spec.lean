@@ -131,36 +131,42 @@ def adaptS {J : Ty → Ty → Type} (g : Skel J) : Skel J :=
   .comp (.pair (.take .iden) (.pair (.drop (.take (.take .iden)))
     (.pair (.drop (.take (.drop .iden))) (.drop (.drop .iden))))) g
 
-/-- Every successful run of layer `g` streams `block k y` into the context. -/
+/-- Every successful run of layer `g` streams `block k y` into the context and,
+on the final iteration, records the `sha256Ctx8Finalize` call in the trace. -/
 def WpLayer (k m : Nat) (g : Skel ElementsJet) (ns : List Nat) : Prop :=
   ∀ (env : ElementsEnv) (y : Nat), y < 2 ^ m →
-    ∀ (s : Ctx8State) (Q : UVal → Prop), s.Valid →
-    (∀ s', ctx8Add s (block k y) = some s' → Q (out m y s')) →
-    wp ElementsJet.jetSem env g Q (.pair (toU (ctx8Encode s)) (ctxU ns y))
+    ∀ (s : Ctx8State) (Q : UVal → ElementsTrace → Prop) (tr : ElementsTrace), s.Valid →
+    (∀ s' tr', ctx8Add s (block k y) = some s' →
+      (y + 1 = 2 ^ m →
+        ⟨.core .sha256Ctx8Finalize, ctx8Encode s', ofHash256 (ctx8Finalize s')⟩ ∈ tr') →
+      Q (out m y s') tr') →
+    wp ElementsJet.jetSem env g Q (.pair (toU (ctx8Encode s)) (ctxU ns y)) tr
 
 theorem wp_adapt {k m n : Nat} {g : Skel ElementsJet} {ns : List Nat}
     (h : WpLayer k m g ((n + 1) :: ns)) : WpLayer k m (adaptS g) (n :: n :: ns) := by
-  intro env y hy s Q hs hQ
-  have := h env y hy s Q hs hQ
+  intro env y hy s Q tr hs hQ
+  have := h env y hy s Q tr hs hQ
   rwa [ctxU_split] at this
 
 theorem wp_fw0 {k m : Nat} {g : Skel ElementsJet} {ns : List Nat}
     (h : WpLayer k (m + 1) g (0 :: ns)) : WpLayer (k + 1) m (fw0S g) ns := by
-  intro env y hy s Q hs hQ
+  intro env y hy s Q tr hs hQ
   have hy' : 2 * y + 1 < 2 ^ (m + 1) := by rw [Nat.pow_succ]; omega
   have first := h env (2 * y) (by omega) s
     (fun r => wp ElementsJet.jetSem env (.case (.injl (.take .iden))
       (.comp (.pair (.take .iden) (.pair (.drop .iden) (.injr .unit))) g)) Q (.pair r (ctxU ns y)))
-    hs fun s₁ h₁ => by
+    tr hs fun s₁ tr₁ h₁ _ => by
       rw [out_lo]
-      have second := h env (2 * y + 1) hy' s₁ Q (ctx8Add_valid hs h₁) fun s₂ h₂ => by
-        rw [out_hi]; exact hQ s₂ (by rw [block_succ, ctx8Add_append, h₁]; exact h₂)
+      have second := h env (2 * y + 1) hy' s₁ Q tr₁ (ctx8Add_valid hs h₁) fun s₂ tr₂ h₂ hf => by
+        rw [out_hi]
+        exact hQ s₂ tr₂ (by rw [block_succ, ctx8Add_append, h₁]; exact h₂)
+          (fun last => hf (by rw [Nat.pow_succ]; omega))
       rwa [ctxU_hi] at second
   rwa [ctxU_lo] at first
 
 /-- The loop body `hash_counter_8` streams one byte and exits on `0xff`. -/
 theorem wp_body : WpLayer 0 8 n171 [3] := by
-  intro env y hy s Q hs hQ
+  intro env y hy s Q tr hs hQ
   rintro ⟨a, w⟩ c h hc
   obtain ⟨ha, hw⟩ := UVal.pair.inj h
   cases toU_inj ha; cases read_byte hw
@@ -170,15 +176,17 @@ theorem wp_body : WpLayer 0 8 n171 [3] := by
   cases read_byte hb
   erw [sem_all env hy] at hd
   cases Option.some.inj hd
-  have post := hQ s' h₀
-  unfold out at post
   by_cases last : y + 1 = 2 ^ 8
-  · rw [if_pos last] at post; rw [decide_eq_true last]
+  · rw [decide_eq_true last]
     intro e f he hf
     cases toU_inj he
     erw [sem_fin env (ctx8Add_valid hs h₀)] at hf
-    exact Option.some.inj hf ▸ post
-  · rw [if_neg last] at post; rw [decide_eq_false last]; exact post
+    cases Option.some.inj hf
+    exact (congrArg (fun u => Q u _) (by rw [out, if_pos last])).mp
+      (hQ s' _ h₀ fun _ => List.mem_cons_self)
+  · rw [decide_eq_false last]
+    exact (congrArg (fun u => Q u _) (by rw [out, if_neg last])).mp
+      (hQ s' _ h₀ fun h => absurd h last)
 
 /-- All eight doublings, linear in the shared DAG: `for_while` streams
 `allBytes` and returns the finalized digest. -/
@@ -202,21 +210,22 @@ private theorem ofHash256_expected : ofHash256 expectedHash = (Ty.wordEquiv 8).i
   congrArg (Ty.wordEquiv 8).invFun (Hash256.toBitVec_ofBitVec expectedWord)
 
 /-- `assert!(eq_256(expected, unwrap_left(out)))` pins the digest. -/
-private theorem wp_tail (env : ElementsEnv) (H : Hash256) (x : UVal) {P : Prop}
-    (next : expectedHash = H → P) :
-    wp ElementsJet.jetSem env n286 (fun _ => P) (.pair (.inl (toU (ofHash256 H))) x) := by
+private theorem wp_tail (env : ElementsEnv) (H : Hash256) (x : UVal) (tr : ElementsTrace)
+    {P : ElementsTrace → Prop} (next : ∀ tr', tr ⊆ tr' → expectedHash = H → P tr') :
+    wp ElementsJet.jetSem env n286 (fun _ => P) (.pair (.inl (toU (ofHash256 H))) x) tr := by
   change wp ElementsJet.jetSem env (.comp (.jet (.core .eq256)) (.jet (.core .verify)))
-    (fun _ => P) (.pair (toU_word 8 expectedWord) (toU (ofHash256 H)))
+    (fun _ => P) (.pair (toU_word 8 expectedWord) (toU (ofHash256 H))) tr
   rw [← toU_word_eq, ← ofHash256_expected]
-  exact wp_eq256 env expectedHash H next
+  exact wp_eq256 env expectedHash H tr next
 
 /-- Peel the outer skeleton without unfolding the loop or tail sub-DAGs. -/
-private theorem wp_outer {env : ElementsEnv} {init loop tail : Skel ElementsJet} {Q : UVal → Prop}
+private theorem wp_outer {env : ElementsEnv} {init loop tail : Skel ElementsJet}
+    {Q : UVal → ElementsTrace → Prop} {tr : ElementsTrace}
     (h : wp ElementsJet.jetSem env init (fun s =>
       wp ElementsJet.jetSem env loop (fun r =>
-        wp ElementsJet.jetSem env tail Q (.pair r (.pair s .unit))) (.pair s .unit)) .unit) :
+        wp ElementsJet.jetSem env tail Q (.pair r (.pair s .unit))) (.pair s .unit)) .unit tr) :
     wp ElementsJet.jetSem env (.comp (.pair (.comp .unit init) .iden)
-      (.comp (.pair (.comp (.pair (.take .iden) .unit) loop) .iden) tail)) Q .unit := h
+      (.comp (.pair (.comp (.pair (.take .iden) .unit) loop) .iden) tail)) Q .unit tr := h
 
 theorem certified : ElementsCertified cmr skel Policy := by
   apply elements_certified_of_wp skel_cmr
@@ -224,14 +233,16 @@ theorem certified : ElementsCertified cmr skel Policy := by
   refine wp_outer ?_
   intro _ _ _ hc
   cases Option.some.inj hc
-  refine wp_loop env 0 (by decide) ctx8Init _ ctx8Init_valid fun s h => ?_
-  rw [out, if_pos rfl, finalize_all h]
-  exact wp_tail env _ _ Eq.symm
+  refine wp_loop env 0 (by decide) ctx8Init _ _ ctx8Init_valid fun s tr h hf => ?_
+  have hfin := hf rfl
+  rw [out, if_pos rfl]
+  rw [finalize_all h] at hfin ⊢
+  exact wp_tail env _ _ tr fun _ sub heq => ⟨heq.symm, _, heq ▸ sub hfin⟩
 
 theorem sound (env : ElementsEnv) (t : Term ElementsJet .unit .unit)
     (wf : env.WF) (hs : env.scriptCmr = cmr) (h : Merkle.cmr ElementsJet.jetRoot t = cmr)
     (he : Simplicity.eval ElementsJet.jetSem env t () = some ()) :
-    Policy env ∨ Collision ElementsJet.jetRoot skel t :=
+    Policy env (evalTrace ElementsJet.jetSem env t () []) ∨ Collision ElementsJet.jetRoot skel t :=
   elements_certified_sound certified env t wf hs h he
 
 /-! ### Liveness: the typed program evaluates

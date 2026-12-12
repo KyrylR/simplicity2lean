@@ -10,12 +10,12 @@ theorem certified : ElementsCertified cmr skel Policy := by
   apply elements_certified_of_wp skel_cmr
   intro env _ _ _ _ _ he sig
   cases Option.some.inj he
-  exact wp_verify env _ sig id
+  exact wp_verify env _ sig _ fun _ _ h => h
 
 theorem sound (env : ElementsEnv) (t : Term ElementsJet .unit .unit)
     (wf : env.WF) (hs : env.scriptCmr = cmr) (h : Merkle.cmr ElementsJet.jetRoot t = cmr)
     (he : eval ElementsJet.jetSem env t () = some ()) :
-    Policy env ∨ Collision ElementsJet.jetRoot skel t :=
+    Policy env (evalTrace ElementsJet.jetSem env t () []) ∨ Collision ElementsJet.jetRoot skel t :=
   elements_certified_sound certified env t wf hs h he
 
 -- BIP-340 with d = 1, zero auxiliary randomness and (testEnv cmr).sigAllHash.

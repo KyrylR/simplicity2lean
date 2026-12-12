@@ -9,6 +9,8 @@ def expectedHash : Hash256 :=
 
 def allBytes : List (BitVec 8) := (List.range 256).map (BitVec.ofNat 8)
 
-def Policy (_env : ElementsEnv) : Prop := SHA256.hashBytes allBytes = expectedHash
+def Policy (_env : ElementsEnv) (tr : ElementsTrace) : Prop :=
+  SHA256.hashBytes allBytes = expectedHash ∧
+  ∃ s, ⟨.core .sha256Ctx8Finalize, s, CoreJet.ofHash256 expectedHash⟩ ∈ tr
 
 end Examples.HashLoop

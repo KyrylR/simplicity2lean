@@ -74,8 +74,11 @@ theorem elementsJet_injective : JetInjective ElementsJet.jetRoot where
       (⟨r.src, r.tgt, r.jet⟩ : Σ A B, ElementsJet A B)) ids
   disjoint j := (check_roots ⟨j.id, j.id_lt⟩).2
 
-abbrev ElementsCertified (H : Hash256) (k : Skel ElementsJet) (P : ElementsEnv → Prop) : Prop :=
-  Certified ElementsJet.jetSem H k (fun env : ElementsEnv => env.WF → env.scriptCmr = H → P env)
+abbrev ElementsTrace := List (JetCall ElementsJet)
+
+abbrev ElementsCertified (H : Hash256) (k : Skel ElementsJet)
+    (P : ElementsEnv → ElementsTrace → Prop) : Prop :=
+  Certified ElementsJet.jetSem H k (fun (env : ElementsEnv) tr => env.WF → env.scriptCmr = H → P env tr)
 
 abbrev ElementsLive {W : Type} (H : Hash256) (k : Skel ElementsJet)
     (prog : W → Term ElementsJet .unit .unit) : Prop :=
@@ -83,23 +86,24 @@ abbrev ElementsLive {W : Type} (H : Hash256) (k : Skel ElementsJet)
     Agree ElementsJet.jetSem.toJetRoot k (prog w) ∧
     eval ElementsJet.jetSem env (prog w) () = some ()
 
-variable {H : Hash256} {k : Skel ElementsJet} {P : ElementsEnv → Prop}
+variable {H : Hash256} {k : Skel ElementsJet} {P : ElementsEnv → ElementsTrace → Prop}
 
 theorem elements_certified_of_wp (h : k.cmr ElementsJet.jetRoot = H)
     (hw : ∀ env : ElementsEnv, env.WF → env.scriptCmr = H →
-      wp ElementsJet.jetSem env k (fun _ => P env) .unit) : ElementsCertified H k P :=
-  ⟨h, fun env _ ha he wf hc => bridge (Q := fun _ => P env) ha he (hw env wf hc)⟩
+      wp ElementsJet.jetSem env k (fun _ tr => P env tr) .unit []) : ElementsCertified H k P :=
+  ⟨h, fun env _ ha he wf hc => bridge (Q := fun _ tr => P env tr) ha he (hw env wf hc)⟩
 
 theorem elements_certified_live {W : Type} {prog : W → Term ElementsJet .unit .unit}
     (hc : ElementsCertified H k P) (hl : ElementsLive H k prog) :
-    ∃ env : ElementsEnv, env.WF ∧ env.scriptCmr = H ∧ P env :=
+    ∃ (env : ElementsEnv) (w : W), env.WF ∧ env.scriptCmr = H ∧
+      P env (evalTrace ElementsJet.jetSem env (prog w) () []) :=
   let ⟨env, w, wf, h, ha, he⟩ := hl
-  ⟨env, wf, h, hc.2 env (prog w) ha he wf h⟩
+  ⟨env, w, wf, h, hc.2 env (prog w) ha he wf h⟩
 
 theorem elements_certified_sound (hc : ElementsCertified H k P)
     (env : ElementsEnv) (t : Term ElementsJet .unit .unit) (wf : env.WF) (hs : env.scriptCmr = H)
     (h : Merkle.cmr ElementsJet.jetRoot t = H) (he : eval ElementsJet.jetSem env t () = some ()) :
-    P env ∨ Collision ElementsJet.jetRoot k t :=
+    P env (evalTrace ElementsJet.jetSem env t () []) ∨ Collision ElementsJet.jetRoot k t :=
   (certified_sound elementsJet_injective hc env t h he).imp_left fun p => p wf hs
 
 end Simplicity2Lean

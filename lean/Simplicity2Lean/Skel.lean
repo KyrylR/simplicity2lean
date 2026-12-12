@@ -76,58 +76,128 @@ theorem agree_cmr {jr : Merkle.JetRoot J} (h : Agree jr k t) :
     k.cmr jr = Merkle.cmr jr t := by
   induction h <;> simp only [Skel.cmr, Merkle.cmr, *]
 
+/-- A single successful jet invocation executed during evaluation. -/
+structure JetCall (J : Ty → Ty → Type) where
+  {A B : Ty}
+  jet : J A B
+  arg : A.Sem
+  res : B.Sem
+
 variable {Env : Type}
 
-/-- All successful outcomes must satisfy the postcondition. An unknown
-subtree must be unreachable, while failure has no successful outcome. -/
-def wp (js : JetSem J Env) (env : Env) : Skel J → (UVal → Prop) → UVal → Prop
-  | .iden => fun Q x => Q x
+/-- Successful jet invocations accumulated along an evaluation of `t` on `x`. -/
+def evalTrace (js : JetSem J Env) (env : Env) :
+    {A B : Ty} → Term J A B → A.Sem → List (JetCall J) → List (JetCall J)
+  | _, _, .iden, _, tr => tr
+  | _, _, .comp s t, x, tr =>
+    match eval js env s x with
+    | some y => evalTrace js env t y (evalTrace js env s x tr)
+    | none => tr
+  | _, _, .unit, _, tr => tr
+  | _, _, .injl t, x, tr => evalTrace js env t x tr
+  | _, _, .injr t, x, tr => evalTrace js env t x tr
+  | _, _, .case s _, (.inl a, c), tr => evalTrace js env s (a, c) tr
+  | _, _, .case _ t, (.inr b, c), tr => evalTrace js env t (b, c) tr
+  | _, _, .pair s t, x, tr => evalTrace js env t x (evalTrace js env s x tr)
+  | _, _, .take t, (a, _), tr => evalTrace js env t a tr
+  | _, _, .drop t, (_, b), tr => evalTrace js env t b tr
+  | _, _, .assertl s _, (.inl a, c), tr => evalTrace js env s (a, c) tr
+  | _, _, .assertl _ _, (.inr _, _), tr => tr
+  | _, _, .assertr _ t, (.inr b, c), tr => evalTrace js env t (b, c) tr
+  | _, _, .assertr _ _, (.inl _, _), tr => tr
+  | _, _, .fail _ _, _, tr => tr
+  | _, _, .witness _, _, tr => tr
+  | _, _, .disconnect s t, x, tr =>
+    match eval js env s ((Ty.wordEquiv 8).invFun (Merkle.cmr js.toJetRoot t).toBitVec, x) with
+    | some (_, mid) =>
+      evalTrace js env t mid
+        (evalTrace js env s ((Ty.wordEquiv 8).invFun (Merkle.cmr js.toJetRoot t).toBitVec, x) tr)
+    | none => tr
+  | _, _, .word _ _, _, tr => tr
+  | _, _, .jet j, x, tr =>
+    match js.sem j env x with
+    | some y => ⟨j, x, y⟩ :: tr
+    | none => tr
+
+/-- All successful outcomes must satisfy the postcondition over the final
+erased value and executed jet trace. An unknown subtree must be unreachable,
+while failure has no successful outcome. -/
+def wp (js : JetSem J Env) (env : Env) :
+    Skel J → (UVal → List (JetCall J) → Prop) → UVal → List (JetCall J) → Prop
+  | .iden => fun Q x tr => Q x tr
   | .comp s t => fun Q => wp js env s (wp js env t Q)
-  | .unit => fun Q _ => Q .unit
+  | .unit => fun Q _ tr => Q .unit tr
   | .injl t => fun Q => wp js env t (fun y => Q (.inl y))
   | .injr t => fun Q => wp js env t (fun y => Q (.inr y))
-  | .case s t => fun Q x => match x with
-    | .pair (.inl a) c => wp js env s Q (.pair a c)
-    | .pair (.inr b) c => wp js env t Q (.pair b c)
+  | .case s t => fun Q x tr => match x with
+    | .pair (.inl a) c => wp js env s Q (.pair a c) tr
+    | .pair (.inr b) c => wp js env t Q (.pair b c) tr
     | _ => True
   | .pair s t => fun Q x => wp js env s (fun a => wp js env t (fun b => Q (.pair a b)) x) x
-  | .take t => fun Q x => match x with
-    | .pair a _ => wp js env t Q a
+  | .take t => fun Q x tr => match x with
+    | .pair a _ => wp js env t Q a tr
     | _ => True
-  | .drop t => fun Q x => match x with
-    | .pair _ b => wp js env t Q b
+  | .drop t => fun Q x tr => match x with
+    | .pair _ b => wp js env t Q b tr
     | _ => True
-  | .fail _ _ => fun _ _ => True
-  | .witness => fun Q _ => ∀ u, Q u
-  | .word n w => fun Q _ => Q (toU_word n w)
-  | .jet (A := A) (B := B) j => fun Q x =>
-    ∀ (a : A.Sem) (b : B.Sem), toU a = x → js.sem j env a = some b → Q (toU b)
-  | .hidden _ => fun _ _ => False
+  | .fail _ _ => fun _ _ _ => True
+  | .witness => fun Q _ tr => ∀ u, Q u tr
+  | .word n w => fun Q _ tr => Q (toU_word n w) tr
+  | .jet (A := A) (B := B) j => fun Q x tr =>
+    ∀ (a : A.Sem) (b : B.Sem), toU a = x → js.sem j env a = some b → Q (toU b) (⟨j, a, b⟩ :: tr)
+  | .hidden _ => fun _ _ _ => False
 
 variable {js : JetSem J Env} {env : Env}
 
-theorem wp_mono {Q₁ Q₂ : UVal → Prop} {x : UVal} (h : ∀ u, Q₁ u → Q₂ u) :
-    wp js env k Q₁ x → wp js env k Q₂ x := by
-  induction k generalizing Q₁ Q₂ x with
-  | iden | unit | word => exact h _
-  | comp _ _ l r => exact l (fun _ => r h)
-  | injl _ ih | injr _ ih => exact ih (fun _ => h _)
+theorem evalTrace_sound {x : A.Sem} {tr : List (JetCall J)}
+    (h : ∀ c ∈ tr, js.sem c.jet env c.arg = some c.res) :
+    ∀ c ∈ evalTrace js env t x tr, js.sem c.jet env c.arg = some c.res := by
+  induction t generalizing tr with
+  | iden | unit | fail | witness | word => exact h
+  | injl _ ih | injr _ ih | take _ ih | drop _ ih => exact ih h
+  | case _ _ l r => rcases x with ⟨a | b, c⟩; exact l h; exact r h
+  | assertl _ _ ih => rcases x with ⟨a | b, c⟩; exact ih h; exact h
+  | assertr _ _ ih => rcases x with ⟨a | b, c⟩; exact h; exact ih h
+  | pair _ _ l r => exact r (l h)
+  | comp _ _ l r | disconnect _ _ l r =>
+    unfold evalTrace; split
+    · exact r (l h)
+    · exact h
+  | jet j =>
+    unfold evalTrace
+    cases he : js.sem j env x with
+    | none => exact h
+    | some y =>
+      rintro c hc
+      cases hc with
+      | head => exact he
+      | tail _ hc => exact h c hc
+
+theorem wp_mono {Q₁ Q₂ : UVal → List (JetCall J) → Prop} {x : UVal} {tr : List (JetCall J)}
+    (h : ∀ u tr', Q₁ u tr' → Q₂ u tr') :
+    wp js env k Q₁ x tr → wp js env k Q₂ x tr := by
+  induction k generalizing Q₁ Q₂ x tr with
+  | iden | unit | word => exact h _ _
+  | comp _ _ l r => exact l (fun _ _ => r h)
+  | injl _ ih | injr _ ih => exact ih (fun _ _ => h _ _)
   | case _ _ l r =>
     unfold wp
     split <;> first | exact l h | exact r h | exact id
-  | pair _ _ l r => exact l (fun _ => r (fun _ => h _))
+  | pair _ _ l r => exact l (fun _ _ => r (fun _ _ => h _ _))
   | take _ ih | drop _ ih => cases x <;> first | exact ih h | exact id
   | fail | hidden => exact id
-  | witness => exact fun hw u => h u (hw u)
-  | jet => exact fun hw a b e f => h _ (hw a b e f)
+  | witness => exact fun hw u => h u _ (hw u)
+  | jet => exact fun hw a b e f => h _ _ (hw a b e f)
 
-theorem bridge {x : A.Sem} {y : B.Sem} {Q : UVal → Prop}
+theorem bridge {x : A.Sem} {y : B.Sem} {tr : List (JetCall J)}
+    {Q : UVal → List (JetCall J) → Prop}
     (ha : Agree js.toJetRoot k t) (he : eval js env t x = some y)
-    (hw : wp js env k Q (toU x)) : Q (toU y) := by
-  induction ha generalizing Q with
+    (hw : wp js env k Q (toU x) tr) : Q (toU y) (evalTrace js env t x tr) := by
+  induction ha generalizing Q tr with
   | iden | unit => cases Option.some.inj he; exact hw
   | comp _ _ l r =>
     obtain ⟨_, h₁, h₂⟩ := Option.bind_eq_some_iff.mp he
+    simp only [evalTrace, h₁]
     exact r h₂ (l h₁ hw)
   | injl _ ih | injr _ ih =>
     obtain ⟨_, h, e⟩ := Option.bind_eq_some_iff.mp he
@@ -155,7 +225,10 @@ theorem bridge {x : A.Sem} {y : B.Sem} {Q : UVal → Prop}
   | fail => cases he
   | witness => exact hw _
   | word => cases Option.some.inj he; rw [toU_word_eq]; exact hw
-  | jet => exact hw x y rfl he
+  | jet =>
+    change js.sem _ env x = some y at he
+    simp only [evalTrace, he]
+    exact hw x y rfl he
   | hidden => exact False.elim hw
 
 end Simplicity2Lean

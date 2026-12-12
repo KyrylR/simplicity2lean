@@ -187,28 +187,32 @@ theorem agree_or_collision (hi : JetInjective jr) (e : k.cmr jr = Merkle.cmr jr 
   case assertr _ r _ _ _ _ _ h₁ h₂ =>
     exact (r h₂).imp (.case_assertr h₁) (.assertr h₁)
 
-def Certified {Env : Type} (js : JetSem J Env) (H : Hash256) (k : Skel J) (P : Env → Prop) : Prop :=
+def Certified {Env : Type} (js : JetSem J Env) (H : Hash256) (k : Skel J)
+    (P : Env → List (JetCall J) → Prop) : Prop :=
   k.cmr js.toJetRoot = H ∧
   ∀ env (t : Term J .unit .unit),
-    Agree js.toJetRoot k t → eval js env t () = some () → P env
+    Agree js.toJetRoot k t → eval js env t () = some () →
+    P env (evalTrace js env t () [])
 
 def Live {Env W : Type} (js : JetSem J Env) (k : Skel J) (prog : W → Term J .unit .unit) : Prop :=
   ∃ env w, Agree js.toJetRoot k (prog w) ∧ eval js env (prog w) () = some ()
 
-variable {Env W : Type} {js : JetSem J Env} {H : Hash256} {P : Env → Prop}
+variable {Env W : Type} {js : JetSem J Env} {H : Hash256} {P : Env → List (JetCall J) → Prop}
     {prog : W → Term J .unit .unit}
 
 theorem certified_of_wp (h : k.cmr js.toJetRoot = H)
-    (hw : ∀ env, wp js env k (fun _ => P env) .unit) : Certified js H k P :=
-  ⟨h, fun env _ ha he => bridge (Q := fun _ => P env) ha he (hw env)⟩
+    (hw : ∀ env, wp js env k (fun _ tr => P env tr) .unit []) : Certified js H k P :=
+  ⟨h, fun env _ ha he => bridge (Q := fun _ tr => P env tr) ha he (hw env)⟩
 
-theorem certified_live (hc : Certified js H k P) (hl : Live js k prog) : ∃ env, P env :=
+theorem certified_live (hc : Certified js H k P) (hl : Live js k prog) :
+    ∃ env w, P env (evalTrace js env (prog w) () []) :=
   let ⟨env, w, ha, he⟩ := hl
-  ⟨env, hc.2 env (prog w) ha he⟩
+  ⟨env, w, hc.2 env (prog w) ha he⟩
 
 theorem certified_sound (hi : JetInjective js.toJetRoot) (hc : Certified js H k P)
     (env : Env) (t : Term J .unit .unit) (h : Merkle.cmr js.toJetRoot t = H)
-    (he : eval js env t () = some ()) : P env ∨ Collision js.toJetRoot k t :=
+    (he : eval js env t () = some ()) :
+    P env (evalTrace js env t () []) ∨ Collision js.toJetRoot k t :=
   (agree_or_collision hi (hc.1.trans h.symm)).imp_left fun ha => hc.2 env t ha he
 
 end Simplicity2Lean

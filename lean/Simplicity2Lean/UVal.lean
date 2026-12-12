@@ -44,9 +44,9 @@ theorem toU_word_eq (n : Nat) (w : BitVec (2 ^ n)) :
   | zero => simp only [Ty.wordEquiv, toU_word]; cases w.getLsbD 0 <;> rfl
   | succ n ih => simp only [Ty.wordEquiv, Ty.word, toU, toU_word_succ, ih]
 
-theorem jet_wp_elim {A B : Ty} {f : A.Sem → Option B.Sem} {a : A.Sem} {Q : UVal → Prop}
-    (h : ∀ b, f a = some b → Q (toU b)) :
-    ∀ a' b, toU a' = toU a → f a' = some b → Q (toU b) :=
+theorem jet_wp_elim {A B : Ty} {f : A.Sem → Option B.Sem} {a : A.Sem} {Q : A.Sem → B.Sem → Prop}
+    (h : ∀ b, f a = some b → Q a b) :
+    ∀ a' b, toU a' = toU a → f a' = some b → Q a' b :=
   fun _ b e => toU_inj e ▸ h b
 
 end Simplicity2Lean
