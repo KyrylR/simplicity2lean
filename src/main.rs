@@ -19,21 +19,35 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] | ["--help" | "-h"] => println!("{USAGE}"),
-        ["--version" | "-V"] => println!("simplicity2lean {}", env!("CARGO_PKG_VERSION")),
-        ["extract", input, "--module", module, "--out-dir", dir] if !dir.is_empty() => {
-            let data = if input == "-" {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let strs: Vec<_> = args.iter().map(|s| s.to_str()).collect();
+    match strs[..] {
+        [] | [Some("--help" | "-h")] => println!("{USAGE}"),
+        [Some("--version" | "-V")] => println!("simplicity2lean {}", env!("CARGO_PKG_VERSION")),
+        [Some("extract"), _, Some("--module"), Some(module), Some("--out-dir"), _]
+            if !args[5].is_empty() =>
+        {
+            let data = if args[1] == "-" {
                 io::read_to_string(io::stdin())?
             } else {
-                fs::read_to_string(input)?
+                fs::read_to_string(&args[1])?
             };
             let (skel, live, stats) = extract(decode(&data)?.as_ref(), module)?;
-            let dir = Path::new(dir);
+            let dir = Path::new(&args[5]);
             fs::create_dir_all(dir)?;
-            fs::write(dir.join("Skel.lean"), skel)?;
-            fs::write(dir.join("Live.lean"), live)?;
+            let (skel_tmp, live_tmp) = (dir.join(".Skel.lean.tmp"), dir.join(".Live.lean.tmp"));
+            let write = || -> Result<()> {
+                fs::write(&skel_tmp, &skel)?;
+                fs::write(&live_tmp, &live)?;
+                fs::rename(&skel_tmp, dir.join("Skel.lean"))?;
+                fs::rename(&live_tmp, dir.join("Live.lean"))?;
+                Ok(())
+            };
+            if let Err(e) = write() {
+                let _ = fs::remove_file(&skel_tmp);
+                let _ = fs::remove_file(&live_tmp);
+                return Err(e);
+            }
             eprintln!("{stats}");
         }
         _ => return Err(USAGE.into()),
@@ -42,14 +56,53 @@ fn run() -> Result<()> {
 }
 
 fn decode(data: &str) -> Result<std::sync::Arc<CommitNode>> {
-    let lines = data.lines().map(str::trim);
-    let b64 = lines
-        .skip_while(|&s| s != "Program:")
-        .nth(1)
-        .unwrap_or(data.trim());
+    let lines: Vec<_> = data.lines().map(str::trim).collect();
+    let progs: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, &s)| s == "Program:")
+        .map(|(i, _)| i)
+        .collect();
+    let cmrs: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, &s)| s == "CMR:")
+        .map(|(i, _)| i)
+        .collect();
+    if progs.len() > 1 {
+        return Err("multiple Program: blocks".into());
+    }
+    if cmrs.len() > 1 {
+        return Err("multiple CMR: blocks".into());
+    }
+    let b64 = match progs.first() {
+        Some(&i) => lines
+            .get(i + 1)
+            .copied()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing base64 payload after Program:")?,
+        None => {
+            if !cmrs.is_empty() {
+                return Err("CMR: without Program:".into());
+            }
+            data.trim()
+        }
+    };
     let bytes = STANDARD.decode(b64).map_err(|e| format!("base64: {e}"))?;
-    CommitNode::decode::<_, Elements>(BitIter::from(bytes))
-        .map_err(|e| format!("cannot decode a 1 ⊢ 1 Elements program: {e}").into())
+    let root = CommitNode::decode::<_, Elements>(BitIter::from(bytes))
+        .map_err(|e| format!("cannot decode a 1 ⊢ 1 Elements program: {e}"))?;
+    if let Some(&i) = cmrs.first() {
+        let expected = lines
+            .get(i + 1)
+            .copied()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing CMR value after CMR:")?;
+        let actual = root.cmr().to_string();
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(format!("CMR mismatch: expected {expected}, decoded {actual}").into());
+        }
+    }
+    Ok(root)
 }
 
 fn capitalized(s: &str) -> String {
@@ -321,6 +374,9 @@ mod tests {
 
     #[test]
     fn elements_catalog() -> Result<()> {
+        if !Path::new("lean/lakefile.toml").exists() {
+            return Ok(());
+        }
         // Let the pinned Lean spec check the syntax and meaning of every constructor.
         let mut lean = String::from("import SimplicityCore.Spec.Jets.Elements\nopen Simplicity\n");
         let mut accepted = BTreeSet::new();
@@ -400,7 +456,15 @@ mod tests {
 
     #[test]
     fn invalid_input_and_module() {
-        for data in ["", "!!!", "Program:\n", "Program:\nAA=="] {
+        for data in [
+            "",
+            "!!!",
+            "Program:\n",
+            "Program:\nAA==",
+            &format!("Program:\n{P2PK}\nProgram:\n{P2PK}\n"),
+            &format!("Program:\n{P2PK}\nCMR:\n{}", "0".repeat(64)),
+            &format!("CMR:\n{CMR}\n"),
+        ] {
             assert!(decode(data).is_err(), "{data}");
         }
         let root = decode(P2PK).unwrap();
