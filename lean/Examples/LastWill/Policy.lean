@@ -1,0 +1,30 @@
+import Simplicity2Lean.Elements
+
+open Simplicity Simplicity2Lean
+
+namespace Examples.LastWill
+
+def inheritorPk : Nat := 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
+def coldPk : Nat := 0xc6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5
+def hotPk : Nat := 0xf9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9
+
+def SignedBy (pk : Nat) (env : ElementsEnv) : Prop :=
+  ∃ r s : Nat, Secp.bip0340Verify pk env.sigAllHash.toBitVec.toNat r s = true
+
+def InheritSpend (env : ElementsEnv) : Prop :=
+  2 ≤ env.cache.tx.header.version.toNat ∧
+  (∃ cur, Elements.current env = some cur ∧ cur.base.sequence.toNat < 2 ^ 31 ∧
+    cur.base.sequence.getLsbD 22 = false ∧ 25920 ≤ (cur.base.sequence.setWidth 16).toNat) ∧
+  SignedBy inheritorPk env
+
+def ColdSpend (env : ElementsEnv) : Prop := SignedBy coldPk env
+
+def HotRefreshSpend (env : ElementsEnv) : Prop :=
+  SignedBy hotPk env ∧ env.cache.tx.outputs.length = 2 ∧
+  ∃ cur out0 out1, Elements.current env = some cur ∧
+    env.cache.tx.outputs[0]? = some out0 ∧ env.cache.tx.outputs[1]? = some out1 ∧
+    out0.script = cur.base.spentScriptHash ∧ Elements.isFee out1 = true
+
+def Policy (env : ElementsEnv) : Prop := InheritSpend env ∨ ColdSpend env ∨ HotRefreshSpend env
+
+end Examples.LastWill
