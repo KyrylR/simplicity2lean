@@ -11,6 +11,11 @@ export LEAN_ABORT_ON_PANIC=1
 export LAKE_ARTIFACT_CACHE=false
 unset LAKE_CACHE_DIR
 
+# Pinned SHA-256 over the sorted on-disk digests of all simplicity-spec Lean
+# sources and spec manifests at c4b055fff75c9042ac90f344a38965d16e0813b0.
+SPEC_REV="c4b055fff75c9042ac90f344a38965d16e0813b0"
+SPEC_TREE_SHA256="d2a0bbf900778c8e6cf99f1a5a429d6f7ed757b6effc654725ff2240d40af5be"
+
 die() { echo "error: $*" >&2; exit 1; }
 
 check_no_symlink() {
@@ -20,52 +25,48 @@ check_no_symlink() {
     done
 }
 
+check_rel_no_symlink() {
+    local rel cur seg
+    for rel in "$@"; do
+        cur="$PWD"
+        while [[ $rel == */* ]]; do
+            seg=${rel%%/*}
+            cur="$cur/$seg"
+            rel=${rel#*/}
+            [[ ! -L "$cur" ]] || die "forbidden symlink: $cur"
+        done
+        [[ ! -L "$cur/$rel" ]] || die "forbidden symlink: $cur/$rel"
+    done
+}
+
 check_spec_checkout() {
-    [[ ! -L "$spec_repo" && -d "$spec_repo/.git" && ! -L "$spec_repo/.git" ]] ||
-        die "missing or invalid simplicity-spec git checkout: $spec_repo"
-    local expected_rev actual_rev dirty flagged
-    expected_rev=$(sed -n 's/.*"rev":[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$PWD/lake-manifest.json")
-    [[ $expected_rev =~ ^[0-9a-f]{40}$ ]] ||
-        die "could not determine unique pinned simplicity-spec rev from lake-manifest.json"
-    actual_rev=$(git -C "$spec_repo" rev-parse --verify HEAD) ||
-        die "failed to read simplicity-spec HEAD"
-    [[ $actual_rev == "$expected_rev" ]] ||
-        die "simplicity-spec HEAD ($actual_rev) does not match manifest ($expected_rev)"
-    # Reject skip-worktree / assume-unchanged index flags before checking status.
-    flagged=$(git -C "$spec_repo" ls-files -v | grep -v '^H ' || true)
-    [[ -z $flagged ]] || die "simplicity-spec git index contains flagged entries"
-    dirty=$(git -C "$spec_repo" status --porcelain --untracked-files=all) ||
-        die "failed to inspect simplicity-spec working tree"
-    [[ -z $dirty ]] || die "simplicity-spec checkout has local modifications"
-    dirty=$(git -C "$spec_repo" status --porcelain --untracked-files=all --ignored -- \
-        rust/crates/core/proofs/lean \
-        rust/crates/core/proofs/spec/lakefile.toml \
-        rust/crates/core/proofs/spec/lake-manifest.json \
-        rust/crates/core/proofs/spec/lean-toolchain) ||
-        die "failed to inspect simplicity-spec proofs tree"
-    [[ -z $dirty ]] || die "simplicity-spec proofs tree contains ignored or untracked files"
-    # Independently hash every spec/manifest file on disk against the immutable commit tree.
-    local meta path blob actual_blob count=0
-    while IFS=$'\t' read -r meta path; do
-        blob=${meta##* }
-        [[ -f "$spec_repo/$path" && ! -L "$spec_repo/$path" ]] ||
-            die "missing or symlinked simplicity-spec file: $path"
-        actual_blob=$(git -C "$spec_repo" hash-object -- "$spec_repo/$path") ||
-            die "failed to hash simplicity-spec file: $path"
-        [[ $actual_blob == "$blob" ]] ||
-            die "simplicity-spec file differs from pinned commit $expected_rev: $path"
-        count=$((count + 1))
-    done < <(git -C "$spec_repo" ls-tree -r "$expected_rev" -- \
-        rust/crates/core/proofs/lean/SimplicityCore/Spec.lean \
-        rust/crates/core/proofs/lean/SimplicityCore/Spec \
-        rust/crates/core/proofs/spec)
-    [[ $count -gt 0 ]] || die "no tracked simplicity-spec files found at $expected_rev"
-    local expected_files actual_files
-    expected_files=$(git -C "$spec_repo" ls-tree -r --name-only "$expected_rev" -- \
-        rust/crates/core/proofs/lean/SimplicityCore/Spec | sort)
-    actual_files=$(cd -- "$spec_repo" && find rust/crates/core/proofs/lean/SimplicityCore/Spec -type f | sort)
-    [[ $expected_files == "$actual_files" ]] ||
-        die "simplicity-spec Spec directory file list differs from $expected_rev"
+    local manifest_rev
+    manifest_rev=$(sed -n 's/.*"rev":[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$PWD/lake-manifest.json")
+    [[ $manifest_rev == "$SPEC_REV" ]] ||
+        die "lake-manifest.json rev ($manifest_rev) does not match pinned SPEC_REV ($SPEC_REV)"
+    [[ ! -L "$spec_repo" && -d "$spec_src" && -d "$spec_pkg" ]] ||
+        die "missing or invalid simplicity-spec checkout: $spec_repo"
+    local bad
+    bad=$(find "$spec_src" -type l -print -quit)
+    [[ -z $bad ]] || die "forbidden symlink in simplicity-spec sources: $bad"
+    bad=$(find "$spec_pkg" -maxdepth 1 -type l -print -quit)
+    [[ -z $bad ]] || die "forbidden symlink in simplicity-spec package: $bad"
+    local digest=(sha256sum)
+    command -v sha256sum >/dev/null || digest=(shasum -a 256)
+    local spec_files=() f actual_sha
+    while IFS= read -r f; do
+        spec_files+=("$f")
+    done < <(cd -- "$spec_repo" && {
+        find rust/crates/core/proofs/lean -type f -name '*.lean'
+        printf '%s\n' rust/crates/core/proofs/spec/lakefile.toml \
+                      rust/crates/core/proofs/spec/lake-manifest.json \
+                      rust/crates/core/proofs/spec/lean-toolchain
+    } | LC_ALL=C sort)
+    [[ ${#spec_files[@]} -gt 0 ]] || die "no simplicity-spec source files found"
+    actual_sha=$(cd -- "$spec_repo" && "${digest[@]}" "${spec_files[@]}" | "${digest[@]}" | awk '{print $1}') ||
+        die "failed to hash simplicity-spec sources"
+    [[ $actual_sha == "$SPEC_TREE_SHA256" ]] ||
+        die "simplicity-spec sources do not match pinned SHA-256 ($actual_sha != $SPEC_TREE_SHA256)"
 }
 
 snapshot_trusted_artifacts() {
@@ -118,23 +119,17 @@ snapshot_trusted_artifacts() {
 }
 
 check_workspace_hygiene() {
-    check_no_symlink \
-        "$PWD/.lake" "$PWD/.lake/build" "$PWD/.lake/build/lib" "$lib" "$PWD/.lake/build/ir" \
-        "$PWD/.lake/packages" "$spec_repo" \
-        "$spec_pkg/.lake" "$spec_pkg/.lake/build" "$spec_pkg/.lake/build/lib" "$spec" "$spec_pkg/.lake/build/ir" \
-        "$PWD/lakefile.toml" "$PWD/lake-manifest.json" "$PWD/lean-toolchain" \
-        "$PWD/Simplicity2Lean.lean" "$PWD/Simplicity2Lean" \
-        "$spec_pkg/lakefile.toml" "$spec_src/SimplicityCore" \
-        "$spec_src/SimplicityCore/Spec.lean" "$spec_src/SimplicityCore/Spec"
+    check_rel_no_symlink \
+        ".lake/build/lib/lean" ".lake/build/ir" \
+        ".lake/packages/simplicity-spec/rust/crates/core/proofs/spec/.lake/build/lib/lean" \
+        ".lake/packages/simplicity-spec/rust/crates/core/proofs/spec/.lake/build/ir" \
+        ".lake/packages/simplicity-spec/rust/crates/core/proofs/spec/lakefile.toml" \
+        ".lake/packages/simplicity-spec/rust/crates/core/proofs/lean/SimplicityCore/Spec.lean" \
+        ".lake/packages/simplicity-spec/rust/crates/core/proofs/lean/SimplicityCore/Spec" \
+        "lakefile.toml" "lake-manifest.json" "lean-toolchain" \
+        "Simplicity2Lean.lean" "Simplicity2Lean"
     if [[ -n $policy_rel ]]; then
-        local cur="$PWD" rest="$policy_rel" seg
-        while [[ $rest == */* ]]; do
-            seg=${rest%%/*}
-            cur="$cur/$seg"
-            check_no_symlink "$cur"
-            rest=${rest#*/}
-        done
-        check_no_symlink "$cur/$rest" "$PWD/${policy_rel}.lean"
+        check_rel_no_symlink "$policy_rel" "${policy_rel}.lean"
     fi
     local d p ext bad
     for d in "$lib" "$spec"; do
@@ -238,15 +233,19 @@ private def owner (declOwner : Std.HashMap Name Name) (c : Name) : IO Name := do
   unless n < 4294967296 do throw <| IO.userError "non-canonical UInt32"
   return UInt32.ofNat n
 
-@[noinline] private def canonBool : Bool → Bool
-  | true => true
-  | false => false
+@[noinline] private def canonBool (b : Bool) : IO Bool :=
+  match b.toNat with
+  | 0 => pure false
+  | 1 => pure true
+  | _ => throw <| IO.userError "non-canonical Bool"
 
-@[noinline] private def canonBinderInfo : BinderInfo → BinderInfo
-  | .default => .default
-  | .implicit => .implicit
-  | .strictImplicit => .strictImplicit
-  | .instImplicit => .instImplicit
+@[noinline] private def canonBinderInfo (bi : BinderInfo) : IO BinderInfo :=
+  match bi.toUInt64 with
+  | 0 => pure .default
+  | 1 => pure .implicit
+  | 2 => pure .strictImplicit
+  | 3 => pure .instImplicit
+  | _ => throw <| IO.userError "non-canonical BinderInfo"
 
 @[noinline] private def freshAnon (_ : Unit) : Name := .anonymous
 @[noinline] private def freshNameStr (p : Name) (s : String) : Name := .str p s
@@ -362,11 +361,11 @@ private partial def rebuildExpr (e : Expr) : RebuildM Expr := do
       | .const n us => pure (freshConst (← rebuildName n) (← us.mapM rebuildLevel))
       | .app f a => pure (freshApp (← rebuildExpr f) (← rebuildExpr a))
       | .lam n t b bi =>
-        pure (freshLam (← rebuildName n) (← rebuildExpr t) (← rebuildExpr b) (canonBinderInfo bi))
+        pure (freshLam (← rebuildName n) (← rebuildExpr t) (← rebuildExpr b) (← liftM (canonBinderInfo bi)))
       | .forallE n t b bi =>
-        pure (freshForall (← rebuildName n) (← rebuildExpr t) (← rebuildExpr b) (canonBinderInfo bi))
+        pure (freshForall (← rebuildName n) (← rebuildExpr t) (← rebuildExpr b) (← liftM (canonBinderInfo bi)))
       | .letE n t v b nd =>
-        pure (freshLet (← rebuildName n) (← rebuildExpr t) (← rebuildExpr v) (← rebuildExpr b) (canonBool nd))
+        pure (freshLet (← rebuildName n) (← rebuildExpr t) (← rebuildExpr v) (← rebuildExpr b) (← liftM (canonBool nd)))
       | .mdata _ b => pure (freshMData (← rebuildExpr b))
       | .proj s i b => pure (freshProj (← rebuildName s) (← liftM (canonNat i)) (← rebuildExpr b))
       | _ => throw <| IO.userError "unexpected Expr leaf"
@@ -415,9 +414,9 @@ private def rebuildConstantInfo (ci : ConstantInfo) : RebuildM ConstantInfo := d
       all := ← v.all.mapM rebuildName
       ctors := ← v.ctors.mapM rebuildName
       numNested := ← liftM (canonNat v.numNested)
-      isRec := canonBool v.isRec
-      isUnsafe := canonBool v.isUnsafe
-      isReflexive := canonBool v.isReflexive
+      isRec := ← liftM (canonBool v.isRec)
+      isUnsafe := ← liftM (canonBool v.isUnsafe)
+      isReflexive := ← liftM (canonBool v.isReflexive)
     }
   | .ctorInfo v =>
     return .ctorInfo {
@@ -428,7 +427,7 @@ private def rebuildConstantInfo (ci : ConstantInfo) : RebuildM ConstantInfo := d
       cidx := ← liftM (canonNat v.cidx)
       numParams := ← liftM (canonNat v.numParams)
       numFields := ← liftM (canonNat v.numFields)
-      isUnsafe := canonBool v.isUnsafe
+      isUnsafe := ← liftM (canonBool v.isUnsafe)
     }
   | .recInfo v =>
     let rules ← v.rules.mapM fun r => do
@@ -443,8 +442,8 @@ private def rebuildConstantInfo (ci : ConstantInfo) : RebuildM ConstantInfo := d
       numMotives := ← liftM (canonNat v.numMotives)
       numMinors := ← liftM (canonNat v.numMinors)
       rules
-      k := canonBool v.k
-      isUnsafe := canonBool v.isUnsafe
+      k := ← liftM (canonBool v.k)
+      isUnsafe := ← liftM (canonBool v.isUnsafe)
     }
   | _ => throw <| IO.userError s!"forbidden declaration kind for {ci.name}"
 

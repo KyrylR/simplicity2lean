@@ -40,20 +40,20 @@ backed by [`rust4simplicity`](https://github.com/KyrylR/rust4simplicity)
   untrusted contract `.olean` files (never `Policy.olean`, `.olean.server`,
   `.olean.private`, or `.ir`) into a clean workspace holding the reviewed
   `Policy.lean`, and run `./scripts/lean-audit.sh verify --no-build lean <Thm> <cmr-hex>`
-  (which verifies the pinned `simplicity-spec` checkout by content hash against
-  the commit in `lake-manifest.json`, disables Lake's artifact cache via
-  `LAKE_ARTIFACT_CACHE=false`, deletes and cleanly rebuilds
+  (which hashes the on-disk `simplicity-spec` source tree against the pinned
+  SHA-256 digest without invoking `git` on the checkout, disables Lake's
+  artifact cache via `LAKE_ARTIFACT_CACHE=false`, deletes and cleanly rebuilds
   `SimplicityCore.Spec`, `Simplicity2Lean`, and in `verify` mode
   `<Contract>.Policy` from local source, rejects symlinks, non-canonical
   module/file names, extra `.olean`/`.ir` parts, and any duplicate declarations
-  involving untrusted modules, canonicalizes every untrusted primitive
-  (`Nat`, `String`, `UInt32`, `Bool`) and reconstructs every untrusted
-  `Name`/`Level`/`Expr`/`ConstantInfo` through `@[noinline]` Lean constructors
-  — normalizing kernel-irrelevant `MData` to `MData.empty` — to verify all
-  cached `hash`/`data` words, replays them through the C++ Lean kernel with
-  `Expr.equal` field checks while validating compiler-generated `_unsafe_rec`
-  partial helpers against their safe parent definitions, and independently
-  replays all modules in `leanchecker`).
+  involving untrusted modules, canonicalizes untrusted primitives
+  (`Nat`, `String`, `UInt32`, `Bool`, `BinderInfo`) and reconstructs every
+  untrusted `Name`/`Level`/`Expr`/`ConstantInfo` through `@[noinline]` Lean
+  constructors — normalizing kernel-irrelevant `MData` to `MData.empty` — to
+  verify all cached `hash`/`data` words, replays them through the C++ Lean
+  kernel with `Expr.equal` field checks while validating compiler-generated
+  `_unsafe_rec` partial helpers against their safe parent definitions, and
+  independently replays all modules in `leanchecker`).
 
 > **Note:** The crates.io package (`simplicity2lean`) ships the standalone Rust
 > extractor CLI (`simplicity2lean extract`). Running the Lean 4 kernel proofs,
