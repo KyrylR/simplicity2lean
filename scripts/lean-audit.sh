@@ -802,7 +802,16 @@ main() {
 
     # 2. Build only the requested spec, or all default targets for hygiene
     # (skipped in --no-build mode for split-trust-domain verification).
+    # Build heavy *.Skel modules sequentially in hygiene mode to cap peak RAM.
     if [[ $no_build == 0 ]]; then
+        if [[ -z $target ]]; then
+            local m
+            for m in $mods; do
+                if [[ $m == *.Skel && $m != Simplicity2Lean.Skel ]]; then
+                    lake build --wfail "$m"
+                fi
+            done
+        fi
         lake build --wfail ${target:+"$target"}
         check_spec_checkout
         check_workspace_hygiene
