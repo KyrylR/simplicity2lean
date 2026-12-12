@@ -40,14 +40,19 @@ backed by [`rust4simplicity`](https://github.com/KyrylR/rust4simplicity)
   untrusted contract `.olean` files (never `Policy.olean`, `.olean.server`,
   `.olean.private`, or `.ir`) into a clean workspace holding the reviewed
   `Policy.lean`, and run `./scripts/lean-audit.sh verify --no-build lean <Thm> <cmr-hex>`
-  (which verifies the pinned `simplicity-spec` checkout, disables Lake's
-  artifact cache via `LAKE_ARTIFACT_CACHE=false`, deletes and cleanly rebuilds
-  `SimplicityCore.Spec`, `Simplicity2Lean`, and `<Contract>.Policy` from local
-  source, rejects symlinks, non-canonical module/file names, extra `.olean`/`.ir`
-  parts, and any duplicate declarations involving untrusted modules, rebuilds
-  every untrusted `Name`/`Level`/`Expr`/`ConstantInfo` through Lean's canonical
-  constructors to verify all cached `hash`/`data` words, replays them through
-  the C++ Lean kernel with exact `Expr.equal` field checks, and independently
+  (which verifies the pinned `simplicity-spec` checkout by content hash against
+  the commit in `lake-manifest.json`, disables Lake's artifact cache via
+  `LAKE_ARTIFACT_CACHE=false`, deletes and cleanly rebuilds
+  `SimplicityCore.Spec`, `Simplicity2Lean`, and in `verify` mode
+  `<Contract>.Policy` from local source, rejects symlinks, non-canonical
+  module/file names, extra `.olean`/`.ir` parts, and any duplicate declarations
+  involving untrusted modules, canonicalizes every untrusted primitive
+  (`Nat`, `String`, `UInt32`, `Bool`) and reconstructs every untrusted
+  `Name`/`Level`/`Expr`/`ConstantInfo` through `@[noinline]` Lean constructors
+  — normalizing kernel-irrelevant `MData` to `MData.empty` — to verify all
+  cached `hash`/`data` words, replays them through the C++ Lean kernel with
+  `Expr.equal` field checks while validating compiler-generated `_unsafe_rec`
+  partial helpers against their safe parent definitions, and independently
   replays all modules in `leanchecker`).
 
 > **Note:** The crates.io package (`simplicity2lean`) ships the standalone Rust

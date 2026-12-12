@@ -23,7 +23,7 @@ check_no_symlink() {
 check_spec_checkout() {
     [[ ! -L "$spec_repo" && -d "$spec_repo/.git" && ! -L "$spec_repo/.git" ]] ||
         die "missing or invalid simplicity-spec git checkout: $spec_repo"
-    local expected_rev actual_rev dirty
+    local expected_rev actual_rev dirty flagged
     expected_rev=$(sed -n 's/.*"rev":[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$PWD/lake-manifest.json")
     [[ $expected_rev =~ ^[0-9a-f]{40}$ ]] ||
         die "could not determine unique pinned simplicity-spec rev from lake-manifest.json"
@@ -31,6 +31,9 @@ check_spec_checkout() {
         die "failed to read simplicity-spec HEAD"
     [[ $actual_rev == "$expected_rev" ]] ||
         die "simplicity-spec HEAD ($actual_rev) does not match manifest ($expected_rev)"
+    # Reject skip-worktree / assume-unchanged index flags before checking status.
+    flagged=$(git -C "$spec_repo" ls-files -v | grep -v '^H ' || true)
+    [[ -z $flagged ]] || die "simplicity-spec git index contains flagged entries"
     dirty=$(git -C "$spec_repo" status --porcelain --untracked-files=all) ||
         die "failed to inspect simplicity-spec working tree"
     [[ -z $dirty ]] || die "simplicity-spec checkout has local modifications"
@@ -41,6 +44,28 @@ check_spec_checkout() {
         rust/crates/core/proofs/spec/lean-toolchain) ||
         die "failed to inspect simplicity-spec proofs tree"
     [[ -z $dirty ]] || die "simplicity-spec proofs tree contains ignored or untracked files"
+    # Independently hash every spec/manifest file on disk against the immutable commit tree.
+    local meta path blob actual_blob count=0
+    while IFS=$'\t' read -r meta path; do
+        blob=${meta##* }
+        [[ -f "$spec_repo/$path" && ! -L "$spec_repo/$path" ]] ||
+            die "missing or symlinked simplicity-spec file: $path"
+        actual_blob=$(git -C "$spec_repo" hash-object -- "$spec_repo/$path") ||
+            die "failed to hash simplicity-spec file: $path"
+        [[ $actual_blob == "$blob" ]] ||
+            die "simplicity-spec file differs from pinned commit $expected_rev: $path"
+        count=$((count + 1))
+    done < <(git -C "$spec_repo" ls-tree -r "$expected_rev" -- \
+        rust/crates/core/proofs/lean/SimplicityCore/Spec.lean \
+        rust/crates/core/proofs/lean/SimplicityCore/Spec \
+        rust/crates/core/proofs/spec)
+    [[ $count -gt 0 ]] || die "no tracked simplicity-spec files found at $expected_rev"
+    local expected_files actual_files
+    expected_files=$(git -C "$spec_repo" ls-tree -r --name-only "$expected_rev" -- \
+        rust/crates/core/proofs/lean/SimplicityCore/Spec | sort)
+    actual_files=$(cd -- "$spec_repo" && find rust/crates/core/proofs/lean/SimplicityCore/Spec -type f | sort)
+    [[ $expected_files == "$actual_files" ]] ||
+        die "simplicity-spec Spec directory file list differs from $expected_rev"
 }
 
 snapshot_trusted_artifacts() {
@@ -178,150 +203,248 @@ private def sanitizeLine (s : String) : IO String := do
     throw <| IO.userError "forbidden non-ASCII or control character in audit output"
   return s
 
+-- Single-line printable ASCII only so embedded newlines cannot forge verdict lines on stderr.
 private def sanitizeErr (s : String) : String :=
-  String.ofList (s.toList.map fun c => if isPrintableAscii c || c == '\n' then c else '?')
+  String.ofList (s.toList.map fun c => if isPrintableAscii c then c else '?')
 
 private def owner (declOwner : Std.HashMap Name Name) (c : Name) : IO Name := do
   let some m := declOwner.get? c | throw <| IO.userError s!"missing owner for {c}"
   return m
 
--- Canonical AST reconstruction: rebuild every Name, Level, and Expr through Lean's
--- constructors and assert every cached hash/data word matches, closing forged
--- Expr.data / Level.data / Name.hash attacks before anything reaches the C++ kernel.
-private structure RawExprKey where
-  e : Expr
+-- Canonical primitive & AST reconstruction:
+-- 1. Every Nat, String, UInt32, and Bool is canonicalized through fresh values
+--    (closing non-canonical GMP bignum Nat representations and invalid UTF-8).
+-- 2. Every Name, Level, and Expr constructor goes through a @[noinline] helper
+--    so the compiler cannot optimize leaf reconstruction into the identity, and
+--    leaf nodes are never memoized.
+-- 3. Cached Name.hash, Level.data, and Expr.data words are verified against the
+--    freshly constructed nodes before anything reaches the C++ kernel.
+@[noinline] private def canonNat (n : Nat) : IO Nat := do
+  let s := toString n
+  let some n' := s.toNat? | throw <| IO.userError "non-canonical Nat"
+  unless n' == n && n' ≤ n && n ≤ n' && n - n' == 0 && n' - n == 0 && toString n' == s do
+    throw <| IO.userError "non-canonical Nat"
+  return n'
 
-private instance : Hashable RawExprKey where
-  hash k := k.e.data.hash
+@[noinline] private def canonString (s : String) : IO String := do
+  let bytes := s.toUTF8
+  let some s' := String.fromUTF8? bytes | throw <| IO.userError "invalid UTF-8 String"
+  unless s' == s && s'.toUTF8 == bytes do
+    throw <| IO.userError "non-canonical String"
+  return s'
 
-private instance : BEq RawExprKey where
-  beq a b := a.e.data == b.e.data && Expr.equal a.e b.e
+@[noinline] private def canonUInt32 (u : UInt32) : IO UInt32 := do
+  let n ← canonNat u.toNat
+  unless n < 4294967296 do throw <| IO.userError "non-canonical UInt32"
+  return UInt32.ofNat n
 
-private def rebuildName (n : Name) : IO Name := do
-  let r ← match n with
-    | .anonymous => pure .anonymous
-    | .str p s => pure (.str (← rebuildName p) s)
-    | .num p i => pure (.num (← rebuildName p) i)
-  unless r.hash == n.hash do
-    throw <| IO.userError s!"forged Name.hash in {r}"
-  return r
+@[noinline] private def canonBool : Bool → Bool
+  | true => true
+  | false => false
 
-private def rebuildLevel (u : Level) : IO Level := do
-  let r ← match u with
-    | .zero => pure .zero
-    | .succ v => pure (.succ (← rebuildLevel v))
-    | .max v w => pure (.max (← rebuildLevel v) (← rebuildLevel w))
-    | .imax v w => pure (.imax (← rebuildLevel v) (← rebuildLevel w))
-    | .param n => pure (.param (← rebuildName n))
-    | .mvar _ => throw <| IO.userError "forbidden Level.mvar in declaration"
-  unless r.data == u.data do
-    throw <| IO.userError s!"forged Level.data in {r}"
-  return r
-
-private def rebuildBinderInfo : BinderInfo → BinderInfo
+@[noinline] private def canonBinderInfo : BinderInfo → BinderInfo
   | .default => .default
   | .implicit => .implicit
   | .strictImplicit => .strictImplicit
   | .instImplicit => .instImplicit
 
-private abbrev ExprMemo := Std.HashMap RawExprKey Expr
+@[noinline] private def freshAnon (_ : Unit) : Name := .anonymous
+@[noinline] private def freshNameStr (p : Name) (s : String) : Name := .str p s
+@[noinline] private def freshNameNum (p : Name) (i : Nat) : Name := .num p i
 
-private partial def rebuildExpr (e : Expr) : StateT ExprMemo IO Expr := do
-  let key : RawExprKey := ⟨e⟩
-  if let some r := (← get).get? key then
+@[noinline] private def freshLevelZero (_ : Unit) : Level := .zero
+@[noinline] private def freshLevelSucc (v : Level) : Level := .succ v
+@[noinline] private def freshLevelMax (v w : Level) : Level := .max v w
+@[noinline] private def freshLevelIMax (v w : Level) : Level := .imax v w
+@[noinline] private def freshLevelParam (n : Name) : Level := .param n
+
+@[noinline] private def freshBVar (i : Nat) : Expr := .bvar i
+@[noinline] private def freshSort (u : Level) : Expr := .sort u
+@[noinline] private def freshConst (n : Name) (us : List Level) : Expr := .const n us
+@[noinline] private def freshApp (f a : Expr) : Expr := .app f a
+@[noinline] private def freshLam (n : Name) (t b : Expr) (bi : BinderInfo) : Expr := .lam n t b bi
+@[noinline] private def freshForall (n : Name) (t b : Expr) (bi : BinderInfo) : Expr := .forallE n t b bi
+@[noinline] private def freshLet (n : Name) (t v b : Expr) (nd : Bool) : Expr := .letE n t v b nd
+@[noinline] private def freshNatLit (v : Nat) : Expr := .lit (.natVal v)
+@[noinline] private def freshStrLit (s : String) : Expr := .lit (.strVal s)
+@[noinline] private def freshMData (b : Expr) : Expr := .mdata MData.empty b
+@[noinline] private def freshProj (s : Name) (i : Nat) (b : Expr) : Expr := .proj s i b
+
+private structure RawNameKey where n : Name
+private instance : Hashable RawNameKey where hash k := k.n.hash
+private instance : BEq RawNameKey where beq a b := a.n.hash == b.n.hash && a.n == b.n
+
+private structure RawLevelKey where u : Level
+private instance : Hashable RawLevelKey where hash k := k.u.data.hash
+private instance : BEq RawLevelKey where beq a b := a.u.data == b.u.data && a.u == b.u
+
+private structure RawExprKey where e : Expr
+private instance : Hashable RawExprKey where hash k := k.e.data.hash
+private instance : BEq RawExprKey where beq a b := a.e.data == b.e.data && Expr.equal a.e b.e
+
+private structure RebuildState where
+  names : Std.HashMap RawNameKey Name := {}
+  levels : Std.HashMap RawLevelKey Level := {}
+  exprs : Std.HashMap RawExprKey Expr := {}
+
+private abbrev RebuildM := StateT RebuildState IO
+
+private partial def rebuildName (n : Name) : RebuildM Name := do
+  match n with
+  | .anonymous =>
+    let r := freshAnon ()
+    unless r.hash == n.hash do
+      throw <| IO.userError "forged Name.anonymous hash"
     return r
-  let r ← match e with
-    | .bvar i => pure (.bvar i)
-    | .fvar _ => throw <| IO.userError "forbidden Expr.fvar in declaration"
-    | .mvar _ => throw <| IO.userError "forbidden Expr.mvar in declaration"
-    | .sort u => pure (.sort (← liftM (rebuildLevel u)))
-    | .const n us => pure (.const (← liftM (rebuildName n)) (← liftM (us.mapM rebuildLevel)))
-    | .app f a => pure (.app (← rebuildExpr f) (← rebuildExpr a))
-    | .lam n t b bi =>
-      pure (.lam (← liftM (rebuildName n)) (← rebuildExpr t) (← rebuildExpr b) (rebuildBinderInfo bi))
-    | .forallE n t b bi =>
-      pure (.forallE (← liftM (rebuildName n)) (← rebuildExpr t) (← rebuildExpr b) (rebuildBinderInfo bi))
-    | .letE n t v b nd =>
-      pure (.letE (← liftM (rebuildName n)) (← rebuildExpr t) (← rebuildExpr v) (← rebuildExpr b) (if nd then true else false))
-    | .lit (.natVal v) => pure (.lit (.natVal v))
-    | .lit (.strVal v) => pure (.lit (.strVal v))
-    | .mdata _ b => pure (.mdata MData.empty (← rebuildExpr b))
-    | .proj s i b => pure (.proj (← liftM (rebuildName s)) i (← rebuildExpr b))
-  unless r.data == e.data do
-    throw <| IO.userError "forged Expr.data in declaration"
-  modify (·.insert key r)
-  return r
+  | _ =>
+    let key : RawNameKey := ⟨n⟩
+    if let some r := (← get).names.get? key then
+      return r
+    let r ← match n with
+      | .anonymous => pure (freshAnon ())
+      | .str p s => pure (freshNameStr (← rebuildName p) (← liftM (canonString s)))
+      | .num p i => pure (freshNameNum (← rebuildName p) (← liftM (canonNat i)))
+    unless r.hash == n.hash do
+      throw <| IO.userError s!"forged Name.hash in {r}"
+    modify fun st => { st with names := st.names.insert key r }
+    return r
 
-private def rebuildHints : ReducibilityHints → ReducibilityHints
-  | .opaque => .opaque
-  | .abbrev => .abbrev
-  | .regular h => .regular h
+private partial def rebuildLevel (u : Level) : RebuildM Level := do
+  match u with
+  | .zero =>
+    let r := freshLevelZero ()
+    unless r.data == u.data do
+      throw <| IO.userError "forged Level.zero data"
+    return r
+  | .mvar _ =>
+    throw <| IO.userError "forbidden Level.mvar in declaration"
+  | _ =>
+    let key : RawLevelKey := ⟨u⟩
+    if let some r := (← get).levels.get? key then
+      return r
+    let r ← match u with
+      | .zero => pure (freshLevelZero ())
+      | .succ v => pure (freshLevelSucc (← rebuildLevel v))
+      | .max v w => pure (freshLevelMax (← rebuildLevel v) (← rebuildLevel w))
+      | .imax v w => pure (freshLevelIMax (← rebuildLevel v) (← rebuildLevel w))
+      | .param n => pure (freshLevelParam (← rebuildName n))
+      | .mvar _ => throw <| IO.userError "forbidden Level.mvar in declaration"
+    unless r.data == u.data do
+      throw <| IO.userError s!"forged Level.data in {r}"
+    modify fun st => { st with levels := st.levels.insert key r }
+    return r
+
+private partial def rebuildExpr (e : Expr) : RebuildM Expr := do
+  match e with
+  | .bvar i =>
+    let r := freshBVar (← liftM (canonNat i))
+    unless r.data == e.data do
+      throw <| IO.userError "forged Expr.bvar data"
+    return r
+  | .lit (.natVal v) =>
+    let r := freshNatLit (← liftM (canonNat v))
+    unless r.data == e.data do
+      throw <| IO.userError "forged Expr.lit data"
+    return r
+  | .lit (.strVal s) =>
+    let r := freshStrLit (← liftM (canonString s))
+    unless r.data == e.data do
+      throw <| IO.userError "forged Expr.lit data"
+    return r
+  | .fvar _ => throw <| IO.userError "forbidden Expr.fvar in declaration"
+  | .mvar _ => throw <| IO.userError "forbidden Expr.mvar in declaration"
+  | _ =>
+    let key : RawExprKey := ⟨e⟩
+    if let some r := (← get).exprs.get? key then
+      return r
+    let r ← match e with
+      | .sort u => pure (freshSort (← rebuildLevel u))
+      | .const n us => pure (freshConst (← rebuildName n) (← us.mapM rebuildLevel))
+      | .app f a => pure (freshApp (← rebuildExpr f) (← rebuildExpr a))
+      | .lam n t b bi =>
+        pure (freshLam (← rebuildName n) (← rebuildExpr t) (← rebuildExpr b) (canonBinderInfo bi))
+      | .forallE n t b bi =>
+        pure (freshForall (← rebuildName n) (← rebuildExpr t) (← rebuildExpr b) (canonBinderInfo bi))
+      | .letE n t v b nd =>
+        pure (freshLet (← rebuildName n) (← rebuildExpr t) (← rebuildExpr v) (← rebuildExpr b) (canonBool nd))
+      | .mdata _ b => pure (freshMData (← rebuildExpr b))
+      | .proj s i b => pure (freshProj (← rebuildName s) (← liftM (canonNat i)) (← rebuildExpr b))
+      | _ => throw <| IO.userError "unexpected Expr leaf"
+    unless r.data == e.data do
+      throw <| IO.userError "forged Expr.data in declaration"
+    modify fun st => { st with exprs := st.exprs.insert key r }
+    return r
+
+private def rebuildHints : ReducibilityHints → IO ReducibilityHints
+  | .opaque => pure .opaque
+  | .abbrev => pure .abbrev
+  | .regular h => do pure (.regular (← canonUInt32 h))
 
 private def rebuildSafety : DefinitionSafety → DefinitionSafety
   | .unsafe => .unsafe
   | .safe => .safe
   | .partial => .partial
 
-private def rebuildConstantInfo (ci : ConstantInfo) : StateT ExprMemo IO ConstantInfo := do
+private def rebuildConstantInfo (ci : ConstantInfo) : RebuildM ConstantInfo := do
   match ci with
   | .thmInfo v =>
     return .thmInfo {
-      name := ← liftM (rebuildName v.name)
-      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      name := ← rebuildName v.name
+      levelParams := ← v.levelParams.mapM rebuildName
       type := ← rebuildExpr v.type
       value := ← rebuildExpr v.value
-      all := ← liftM (v.all.mapM rebuildName)
+      all := ← v.all.mapM rebuildName
     }
   | .defnInfo v =>
     return .defnInfo {
-      name := ← liftM (rebuildName v.name)
-      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      name := ← rebuildName v.name
+      levelParams := ← v.levelParams.mapM rebuildName
       type := ← rebuildExpr v.type
       value := ← rebuildExpr v.value
-      hints := rebuildHints v.hints
+      hints := ← liftM (rebuildHints v.hints)
       safety := rebuildSafety v.safety
-      all := ← liftM (v.all.mapM rebuildName)
+      all := ← v.all.mapM rebuildName
     }
   | .inductInfo v =>
     return .inductInfo {
-      name := ← liftM (rebuildName v.name)
-      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      name := ← rebuildName v.name
+      levelParams := ← v.levelParams.mapM rebuildName
       type := ← rebuildExpr v.type
-      numParams := v.numParams
-      numIndices := v.numIndices
-      all := ← liftM (v.all.mapM rebuildName)
-      ctors := ← liftM (v.ctors.mapM rebuildName)
-      numNested := v.numNested
-      isRec := if v.isRec then true else false
-      isUnsafe := if v.isUnsafe then true else false
-      isReflexive := if v.isReflexive then true else false
+      numParams := ← liftM (canonNat v.numParams)
+      numIndices := ← liftM (canonNat v.numIndices)
+      all := ← v.all.mapM rebuildName
+      ctors := ← v.ctors.mapM rebuildName
+      numNested := ← liftM (canonNat v.numNested)
+      isRec := canonBool v.isRec
+      isUnsafe := canonBool v.isUnsafe
+      isReflexive := canonBool v.isReflexive
     }
   | .ctorInfo v =>
     return .ctorInfo {
-      name := ← liftM (rebuildName v.name)
-      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      name := ← rebuildName v.name
+      levelParams := ← v.levelParams.mapM rebuildName
       type := ← rebuildExpr v.type
-      induct := ← liftM (rebuildName v.induct)
-      cidx := v.cidx
-      numParams := v.numParams
-      numFields := v.numFields
-      isUnsafe := if v.isUnsafe then true else false
+      induct := ← rebuildName v.induct
+      cidx := ← liftM (canonNat v.cidx)
+      numParams := ← liftM (canonNat v.numParams)
+      numFields := ← liftM (canonNat v.numFields)
+      isUnsafe := canonBool v.isUnsafe
     }
   | .recInfo v =>
     let rules ← v.rules.mapM fun r => do
-      pure { ctor := ← liftM (rebuildName r.ctor), nfields := r.nfields, rhs := ← rebuildExpr r.rhs }
+      pure { ctor := ← rebuildName r.ctor, nfields := ← liftM (canonNat r.nfields), rhs := ← rebuildExpr r.rhs }
     return .recInfo {
-      name := ← liftM (rebuildName v.name)
-      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      name := ← rebuildName v.name
+      levelParams := ← v.levelParams.mapM rebuildName
       type := ← rebuildExpr v.type
-      all := ← liftM (v.all.mapM rebuildName)
-      numParams := v.numParams
-      numIndices := v.numIndices
-      numMotives := v.numMotives
-      numMinors := v.numMinors
+      all := ← v.all.mapM rebuildName
+      numParams := ← liftM (canonNat v.numParams)
+      numIndices := ← liftM (canonNat v.numIndices)
+      numMotives := ← liftM (canonNat v.numMotives)
+      numMinors := ← liftM (canonNat v.numMinors)
       rules
-      k := if v.k then true else false
-      isUnsafe := if v.isUnsafe then true else false
+      k := canonBool v.k
+      isUnsafe := canonBool v.isUnsafe
     }
   | _ => throw <| IO.userError s!"forbidden declaration kind for {ci.name}"
 
@@ -342,7 +465,7 @@ private def rulesEq : List RecursorRule → List RecursorRule → Bool
   | a :: as, b :: bs => ruleEq a b && rulesEq as bs
   | _, _ => false
 
--- Compare every field of a canonically rebuilt ConstantInfo against the C++ kernel's
+-- Compare every field of a canonically normalized ConstantInfo against the C++ kernel's
 -- freshly replayed ConstantInfo using exact Expr.equal + data equality.
 private def constantInfoEq : ConstantInfo → ConstantInfo → Bool
   | .thmInfo a, .thmInfo b =>
@@ -489,7 +612,7 @@ private def runMain (args : List String) : IO Unit := do
   let mut declOwner : Std.HashMap Name Name := {}
   let mut untrustedMap : Std.HashMap Name ConstantInfo := {}
   let mut untrustedChecks : Array (Name × Name × ConstantInfo) := #[]
-  let mut memo : ExprMemo := {}
+  let mut rstate : RebuildState := {}
   let mut declCount := 0
   let mut roots := #[]
   let mut untrusted := #[]
@@ -535,16 +658,17 @@ private def runMain (args : List String) : IO Unit := do
         if isTrusted then
           roots := roots ++ deps
         else
-          let rc ← rebuildName c
-          let (rci, memo') ← (rebuildConstantInfo ci).run memo
-          memo := memo'
+          let (rc, rstate1) ← (rebuildName c).run rstate
+          let (rci, rstate2) ← (rebuildConstantInfo ci).run rstate1
+          rstate := rstate2
           unless rc == rci.name && rc.hash == c.hash do
             throw <| IO.userError s!"{m}: rebuilt constant name mismatch ({rc} vs {rci.name})"
           roots := roots ++ (← checkInfo env.isSafeDefinition m rc rci)
           untrustedMap := untrustedMap.insert rc rci
           untrustedChecks := untrustedChecks.push (m, rc, rci)
     if isInit then continue
-    discard (rebuildName m)
+    let (_, rstate') ← (rebuildName m).run rstate
+    rstate := rstate'
     -- Require exact ASCII module components and exact case-sensitive canonical .olean path
     -- so leanchecker replays the exact file audited here (closing symlink/_hyg/case decoys).
     let some parts := plainModuleParts m |
@@ -655,7 +779,8 @@ main() {
     if [[ -e "$spec_repo" ]]; then check_spec_checkout; fi
 
     # 1. Discard all pre-existing trusted outputs (SimplicityCore.Spec, Simplicity2Lean,
-    # and the audited Policy) and rebuild them cleanly from local source with the Lake
+    # and in verify mode the audited <Contract>.Policy; in hygiene mode Examples.* are
+    # audited as untrusted) and rebuild them cleanly from local source with the Lake
     # artifact cache disabled so reused workspaces cannot carry stale or poisoned oleans.
     rm -rf "$lib/Simplicity2Lean" "$PWD/.lake/build/ir/Simplicity2Lean" \
            "$spec/SimplicityCore" "$spec_pkg/.lake/build/ir/SimplicityCore"
