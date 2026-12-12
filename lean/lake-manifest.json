@@ -1,6 +1,16 @@
 {"version": "1.2.0",
  "packagesDir": ".lake/packages",
- "packages": [],
+ "packages":
+ [{"url": "https://github.com/KyrylR/rust4simplicity",
+   "type": "git",
+   "subDir": "rust/crates/core/proofs/spec",
+   "scope": "",
+   "rev": "9eeaf522965ef76a139deebbbdba6f923a1adcde",
+   "name": "«simplicity-spec»",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "9eeaf522965ef76a139deebbbdba6f923a1adcde",
+   "inherited": false,
+   "configFile": "lakefile.toml"}],
  "name": "simplicity2lean",
  "lakeDir": ".lake",
  "fixedToolchain": false}

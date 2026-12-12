@@ -5,9 +5,11 @@ defaultTargets = ["Simplicity2Lean"]
 [leanOptions]
 autoImplicit = false
 
-# Pure-Init Lean package (zero Mathlib, zero Aeneas, zero Hax).
-# Will add `[[require]]` on rust4simplicity's pure-Init spec package once
-# rust4simplicity completes its spec/jet/codec stack.
+[[require]]
+name = "simplicity-spec"
+git = "https://github.com/KyrylR/rust4simplicity"
+rev = "9eeaf522965ef76a139deebbbdba6f923a1adcde"
+subDir = "rust/crates/core/proofs/spec"
 
 [[lean_lib]]
 name = "Simplicity2Lean"
