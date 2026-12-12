@@ -4,9 +4,15 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
+repository = "https://github.com/KyrylR/simplicity2lean"
+readme = "README.md"
+description = "Minimal Lean 4 translation-validation extractor and contract-verification toolkit for Simplicity"
+keywords = ["simplicity", "lean4", "formal-verification", "bitcoin", "elements"]
+categories = ["command-line-utilities", "cryptography::cryptocurrencies", "development-tools"]
+include = ["/src/**", "/README.md", "/LICENSE", "/LICENSES/*.txt"]
 
 [lints.rust]
 unsafe_code = "forbid"
 
 [dependencies]
-simplicity-lang = { git = "https://github.com/KyrylR/rust4simplicity", rev = "9eeaf522965ef76a139deebbbdba6f923a1adcde", default-features = false, features = ["elements", "base64"] }
+rust4simplicity = { version = "0.10.0", default-features = false, features = ["elements", "base64"] }
