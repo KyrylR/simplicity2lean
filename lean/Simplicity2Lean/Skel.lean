@@ -114,10 +114,7 @@ theorem wp_mono {Q₁ Q₂ : UVal → Prop} {x : UVal} (h : ∀ u, Q₁ u → Q�
   | injl _ ih | injr _ ih => exact ih (fun _ => h _)
   | case _ _ l r =>
     unfold wp
-    split
-    · exact l h
-    · exact r h
-    · exact id
+    split <;> first | exact l h | exact r h | exact id
   | pair _ _ l r => exact l (fun _ => r (fun _ => h _))
   | take _ ih | drop _ ih => cases x <;> first | exact ih h | exact id
   | fail | hidden => exact id

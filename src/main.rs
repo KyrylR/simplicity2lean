@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use simplicity::base64::{engine::general_purpose::STANDARD, Engine};
 use simplicity::dag::{DagLike, InternalSharing};
 use simplicity::types::{CompleteBound, Final};
@@ -109,9 +111,10 @@ fn ty(t: &Final, types: &mut HashMap<Tmr, String>, out: &mut String) -> String {
 
 fn hash(h: [u8; 32]) -> String {
     let mut s = "Simplicity.Hash256.mk".to_owned();
-    for &bytes in h.as_chunks::<4>().0 {
+    for (i, &bytes) in h.as_chunks::<4>().0.iter().enumerate() {
         let w = u32::from_be_bytes(bytes);
-        s += &format!("\n  (BitVec.ofNat (nat_lit 32) (nat_lit {w}))");
+        s.push_str(if i % 2 == 0 { "\n  " } else { " " });
+        s += &format!("(BitVec.ofNat (nat_lit 32) (nat_lit {w}))");
     }
     s
 }
@@ -413,15 +416,17 @@ mod tests {
         decode(&STANDARD.encode(root.to_vec_without_witness())).unwrap()
     }
 
+    fn assert_refused(root: &CommitNode, reason: &str) {
+        let err = extract(root, "Test").unwrap_err().to_string();
+        assert!(err.contains(reason), "expected {reason:?} in {err:?}");
+    }
+
     #[test]
     fn non_unit_arrow() {
         Context::with_context(|ctx| {
             for node in [N::injl(&N::unit(&ctx)), N::take(&N::unit(&ctx))] {
                 let root = node.finalize_types_non_program().unwrap();
-                assert!(extract(&root, "Test")
-                    .unwrap_err()
-                    .to_string()
-                    .contains("1 ⊢ 1"));
+                assert_refused(&root, "1 ⊢ 1");
                 // CommitNode::decode already unifies both ends with unit.
                 assert!(decode(&STANDARD.encode(root.to_vec_without_witness())).is_err());
             }
@@ -432,11 +437,10 @@ mod tests {
     fn disconnect() {
         Context::with_context(|ctx| {
             let disc = N::disconnect(&N::iden(&ctx), &None).unwrap();
-            let root = roundtrip(N::comp(&disc, &N::unit(&ctx)).unwrap());
-            assert!(extract(&root, "Test")
-                .unwrap_err()
-                .to_string()
-                .contains("disconnect"));
+            assert_refused(
+                &roundtrip(N::comp(&disc, &N::unit(&ctx)).unwrap()),
+                "disconnect",
+            );
         });
     }
 
@@ -444,10 +448,7 @@ mod tests {
     fn fail_entropy() {
         Context::with_context(|ctx| {
             let bad = roundtrip(N::fail(&ctx, FailEntropy::from_byte_array([1; 64])));
-            assert!(extract(&bad, "Test")
-                .unwrap_err()
-                .to_string()
-                .contains("entropy"));
+            assert_refused(&bad, "entropy");
             let good = roundtrip(N::fail(&ctx, FailEntropy::ZERO));
             let (skel, live, stats) = extract(&good, "Test").unwrap();
             assert!(skel.contains(":= .fail .zero .zero"));
@@ -475,25 +476,24 @@ mod tests {
                     .unwrap();
                     roundtrip(N::comp(&N::witness(&ctx, None), &branch).unwrap())
                 });
-                let output = extract(&root, "Test");
                 if h != fail {
-                    assert!(output
-                        .unwrap_err()
-                        .to_string()
-                        .contains("opaque hidden CMR"));
+                    assert_refused(&root, "opaque hidden CMR");
                     continue;
                 }
-                let (skel, live, stats) = output.unwrap();
+                let (skel, live, stats) = extract(&root, "Test").unwrap();
                 assert!(stats.contains("hidden_edges=1 fail_sites=1"));
-                let case = |child| {
-                    if left {
-                        format!(".case {child} (.fail .zero .zero)")
-                    } else {
-                        format!(".case (.fail .zero .zero) {child}")
-                    }
+                let (sl, sr) = if left {
+                    ("n1", "(.fail .zero .zero)")
+                } else {
+                    ("(.fail .zero .zero)", "n1")
                 };
-                assert!(skel.contains(&case("n1")));
-                assert!(live.contains(&case("(t1 w)")));
+                let (ll, lr) = if left {
+                    ("(t1 w)", "(.fail .zero .zero)")
+                } else {
+                    ("(.fail .zero .zero)", "(t1 w)")
+                };
+                assert!(skel.contains(&format!(".case {sl} {sr}")));
+                assert!(live.contains(&format!(".case {ll} {lr}")));
             }
         }
     }

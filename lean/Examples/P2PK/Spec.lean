@@ -1,4 +1,3 @@
-import Examples.P2PK.Skel
 import Examples.P2PK.Live
 import Examples.P2PK.Policy
 import Examples.Schnorr

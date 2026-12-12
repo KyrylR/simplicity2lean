@@ -46,8 +46,7 @@ theorem toU_word_eq (n : Nat) (w : BitVec (2 ^ n)) :
 
 theorem jet_wp_elim {A B : Ty} {f : A.Sem → Option B.Sem} {a : A.Sem} {Q : UVal → Prop}
     (h : ∀ b, f a = some b → Q (toU b)) :
-    ∀ a' b, toU a' = toU a → f a' = some b → Q (toU b) := by
-  intro a' b e
-  exact toU_inj e ▸ h b
+    ∀ a' b, toU a' = toU a → f a' = some b → Q (toU b) :=
+  fun _ b e => toU_inj e ▸ h b
 
 end Simplicity2Lean
