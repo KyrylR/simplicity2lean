@@ -85,20 +85,24 @@ structure JetCall (J : Ty → Ty → Type) where
 
 variable {Env : Type}
 
-/-- Successful jet invocations accumulated along an evaluation of `t` on `x`. -/
+/-- Successful jet invocations accumulated along an evaluation of `t` on `x`,
+matching short-circuit evaluation order on both succeeding and failing runs. -/
 def evalTrace (js : JetSem J Env) (env : Env) :
     {A B : Ty} → Term J A B → A.Sem → List (JetCall J) → List (JetCall J)
   | _, _, .iden, _, tr => tr
   | _, _, .comp s t, x, tr =>
     match eval js env s x with
     | some y => evalTrace js env t y (evalTrace js env s x tr)
-    | none => tr
+    | none => evalTrace js env s x tr
   | _, _, .unit, _, tr => tr
   | _, _, .injl t, x, tr => evalTrace js env t x tr
   | _, _, .injr t, x, tr => evalTrace js env t x tr
   | _, _, .case s _, (.inl a, c), tr => evalTrace js env s (a, c) tr
   | _, _, .case _ t, (.inr b, c), tr => evalTrace js env t (b, c) tr
-  | _, _, .pair s t, x, tr => evalTrace js env t x (evalTrace js env s x tr)
+  | _, _, .pair s t, x, tr =>
+    match eval js env s x with
+    | some _ => evalTrace js env t x (evalTrace js env s x tr)
+    | none => evalTrace js env s x tr
   | _, _, .take t, (a, _), tr => evalTrace js env t a tr
   | _, _, .drop t, (_, b), tr => evalTrace js env t b tr
   | _, _, .assertl s _, (.inl a, c), tr => evalTrace js env s (a, c) tr
@@ -112,7 +116,8 @@ def evalTrace (js : JetSem J Env) (env : Env) :
     | some (_, mid) =>
       evalTrace js env t mid
         (evalTrace js env s ((Ty.wordEquiv 8).invFun (Merkle.cmr js.toJetRoot t).toBitVec, x) tr)
-    | none => tr
+    | none =>
+      evalTrace js env s ((Ty.wordEquiv 8).invFun (Merkle.cmr js.toJetRoot t).toBitVec, x) tr
   | _, _, .word _ _, _, tr => tr
   | _, _, .jet j, x, tr =>
     match js.sem j env x with
@@ -158,11 +163,10 @@ theorem evalTrace_sound {x : A.Sem} {tr : List (JetCall J)}
   | case _ _ l r => rcases x with ⟨a | b, c⟩; exact l h; exact r h
   | assertl _ _ ih => rcases x with ⟨a | b, c⟩; exact ih h; exact h
   | assertr _ _ ih => rcases x with ⟨a | b, c⟩; exact h; exact ih h
-  | pair _ _ l r => exact r (l h)
-  | comp _ _ l r | disconnect _ _ l r =>
+  | comp _ _ l r | pair _ _ l r | disconnect _ _ l r =>
     unfold evalTrace; split
     · exact r (l h)
-    · exact h
+    · exact l h
   | jet j =>
     unfold evalTrace
     cases he : js.sem j env x with
@@ -211,6 +215,7 @@ theorem bridge {x : A.Sem} {y : B.Sem} {tr : List (JetCall J)}
     obtain ⟨_, h₁, hrest⟩ := Option.bind_eq_some_iff.mp he
     obtain ⟨_, h₂, e⟩ := Option.bind_eq_some_iff.mp hrest
     cases Option.some.inj e
+    simp only [evalTrace, h₁]
     exact r h₂ (l h₁ hw)
   | take _ ih => exact ih (x := x.1) he hw
   | drop _ ih => exact ih (x := x.2) he hw

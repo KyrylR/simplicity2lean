@@ -35,12 +35,32 @@ fn run() -> Result<()> {
             let (skel, live, stats) = extract(decode(&data)?.as_ref(), module)?;
             let dir = Path::new(&args[5]);
             fs::create_dir_all(dir)?;
-            let (skel_tmp, live_tmp) = (dir.join(".Skel.lean.tmp"), dir.join(".Live.lean.tmp"));
+            let (skel_out, live_out) = (dir.join("Skel.lean"), dir.join("Live.lean"));
+            if skel_out.is_dir() || live_out.is_dir() {
+                return Err("Skel.lean or Live.lean target is a directory".into());
+            }
+            let (skel_tmp, live_tmp, skel_bak) = (
+                dir.join(".Skel.lean.tmp"),
+                dir.join(".Live.lean.tmp"),
+                dir.join(".Skel.lean.bak"),
+            );
             let write = || -> Result<()> {
                 fs::write(&skel_tmp, &skel)?;
                 fs::write(&live_tmp, &live)?;
-                fs::rename(&skel_tmp, dir.join("Skel.lean"))?;
-                fs::rename(&live_tmp, dir.join("Live.lean"))?;
+                let had_skel = skel_out.exists();
+                if had_skel {
+                    fs::rename(&skel_out, &skel_bak)?;
+                }
+                let res = fs::rename(&skel_tmp, &skel_out)
+                    .and_then(|()| fs::rename(&live_tmp, &live_out));
+                if let Err(e) = res {
+                    let _ = fs::remove_file(&skel_out);
+                    if had_skel {
+                        let _ = fs::rename(&skel_bak, &skel_out);
+                    }
+                    return Err(e.into());
+                }
+                let _ = fs::remove_file(&skel_bak);
                 Ok(())
             };
             if let Err(e) = write() {
@@ -247,7 +267,10 @@ fn extract(root: &CommitNode, module: &str) -> Result<(String, String, String)> 
         s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && s != "_"
             && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    }) {
+    }) || matches!(
+        module.split('.').next(),
+        Some("Init" | "Std" | "Lean" | "Lake" | "SimplicityCore" | "Simplicity2Lean")
+    ) {
         return Err("invalid Lean module name".into());
     }
     if !root.arrow().source.is_unit() || !root.arrow().target.is_unit() {
@@ -469,7 +492,18 @@ mod tests {
         }
         let root = decode(P2PK).unwrap();
         for module in [
-            "", "A.", ".B", "A..B", "A.B-C", "8foo", "X.0", "X\nend X", "_",
+            "",
+            "A.",
+            ".B",
+            "A..B",
+            "A.B-C",
+            "8foo",
+            "X.0",
+            "X\nend X",
+            "_",
+            "Simplicity2Lean.Foo",
+            "SimplicityCore.Spec",
+            "Init.Foo",
         ] {
             assert!(extract(&root, module).is_err(), "{module}");
         }

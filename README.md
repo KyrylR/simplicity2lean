@@ -18,22 +18,31 @@ backed by [`rust4simplicity`](https://github.com/KyrylR/rust4simplicity)
    liveness (`ElementsLive`) in `Spec.lean`.
 4. `elements_certified_sound` upgrades `ElementsCertified` to universal
    on-chain soundness: for **any** `1 ⊢ 1` Simplicity program `t` whose CMR
-   matches `H` and evaluates to `some ()` on a well-formed `ElementsEnv`,
-   either `Policy env (evalTrace ElementsJet.jetSem env t () [])` holds or `t`
+   matches `H` and evaluates to `some ()` on a well-formed `ElementsEnv`
+   committing to the same script (`env.scriptCmr = H`), either
+   `Policy env (evalTrace ElementsJet.jetSem env t () [])` holds or `t`
    exhibits a `Collision` against the certified skeleton.
 
 ## Trust boundary
 
 - **Outside the TCB:** SimplicityHL (`simc`), the `simplicity2lean` Rust CLI,
   generated `Skel.lean` / `Live.lean`, and contract `Spec.lean` proofs.
-- **Inside the TCB:** Lean 4's kernel (`leanchecker`), `Init`,
+- **Inside the TCB:** the Lean 4 toolchain (`lean`, `lake`, `leanchecker`, and
+  the elaborator for `Policy.lean`), `scripts/lean-audit.sh`, `Init`,
   `SimplicityCore.Spec`, `Simplicity2Lean`, and the audited `Policy.lean`.
+- **Verification scope:** `just verify` checks safety (`ElementsCertified`);
+  liveness (`ElementsLive`) is proved per example in `Spec.lean` and checked by
+  `just check`, not required by `verify`.
 - **Adversarial review:** Lake builds execute Lean build-time code (`#eval`,
   macros), and `.olean` deserialization assumes well-formed binaries. When
   auditing untrusted contract proofs, build the contract in an isolated sandbox
   (with this repo, scripts, toolchain, and kernel read-only), copy only the
-  contract `.olean` files into a clean workspace, and run
-  `./scripts/lean-audit.sh verify --no-build lean <Thm> <cmr-hex>`.
+  untrusted contract `.olean` files (never `Policy.olean` or `.olean.server` /
+  `.olean.private`) into a clean workspace holding the reviewed `Policy.lean`,
+  and run `./scripts/lean-audit.sh verify --no-build lean <Thm> <cmr-hex>`
+  (which deletes any stale `Policy.olean`, rebuilds `<Contract>.Policy` from
+  the local `Policy.lean`, rejects duplicate declarations or extra `.olean`
+  parts, audits every non-`Init` module, and replays them in `leanchecker`).
 
 ## Layout
 

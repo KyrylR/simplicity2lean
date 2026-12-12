@@ -2,8 +2,9 @@
 # The audit reads data only. Lake builds still execute build-time code, and
 # .olean deserialization assumes well-formed binaries. For untrusted contract
 # proofs, build the contract in an isolated sandbox (with this repo, scripts,
-# toolchain, and kernel read-only), copy only the contract .olean files into a
-# clean workspace, and invoke this script with --no-build.
+# toolchain, and kernel read-only), copy only the untrusted contract .olean
+# files (never Policy.olean) into a clean workspace holding the reviewed
+# Policy.lean, and invoke this script with --no-build.
 set -euo pipefail
 export LC_ALL=C
 
@@ -12,17 +13,43 @@ die() { echo "error: $*" >&2; exit 1; }
 snapshot_trusted_artifacts() {
     local digest=(sha256sum)
     command -v sha256sum >/dev/null || digest=(shasum -a 256)
-    [[ -f "$lib/Simplicity2Lean.olean" && -f "$spec/SimplicityCore/Spec.olean" ]] ||
-        die "missing Simplicity2Lean or SimplicityCore.Spec build"
+    [[ -f "$lib/Simplicity2Lean.olean" && -f "$spec/SimplicityCore/Spec.olean" && -f "$init_dir/Init.olean" ]] ||
+        die "missing Simplicity2Lean, SimplicityCore.Spec, or Init.olean build"
+    if [[ -n $policy_rel ]]; then
+        [[ -f "$PWD/${policy_rel}.lean" && -f "$lib/${policy_rel}.olean" ]] ||
+            die "missing audited Policy source or olean for $policy_target"
+    fi
     {
-        "${digest[@]}" "$script_path" "$lean_bin" "$checker_bin"
-        find "$lib" "$spec" "$init_dir" -type f \
-            \( -path "$lib/Simplicity2Lean.*" -o -path "$lib/Simplicity2Lean/*" \
-               -o -path "$spec/SimplicityCore/Spec.*" -o -path "$spec/SimplicityCore/Spec/*" \
-               -o -path "$init_dir/Init.*" -o -path "$init_dir/Init/*" \) \
+        "${digest[@]}" \
+            "$script_path" "$lean_bin" "$checker_bin" \
+            "$PWD/lakefile.toml" "$PWD/lake-manifest.json" "$PWD/lean-toolchain" \
+            "$PWD/Simplicity2Lean.lean" \
+            "$spec_pkg/lakefile.toml" "$spec_src/SimplicityCore/Spec.lean" \
+            "$lib/Simplicity2Lean.olean" "$spec/SimplicityCore/Spec.olean" "$init_dir/Init.olean"
+        if [[ -n $policy_rel ]]; then
+            "${digest[@]}" "$PWD/${policy_rel}.lean" "$lib/${policy_rel}.olean"
+        fi
+        find "$PWD/Simplicity2Lean" "$spec_src/SimplicityCore/Spec" -type f -name '*.lean' \
+            -exec "${digest[@]}" {} +
+        find "$lib/Simplicity2Lean" "$spec/SimplicityCore/Spec" "$init_dir/Init" -type f \
             \( -name '*.olean' -o -name '*.olean.server' -o -name '*.olean.private' -o -name '*.ir' \) \
             -exec "${digest[@]}" {} +
     } | sort
+}
+
+check_no_shadow_libs() {
+    local d p extra_parts
+    for d in "$lib" "$spec"; do
+        for p in Init Std Lean Lake; do
+            if [[ -e "$d/$p" || -e "$d/$p.olean" || -e "$d/$p.olean.server" || -e "$d/$p.olean.private" ]]; then
+                die "forbidden shadowing artifact for $p under $d"
+            fi
+        done
+        if [[ -d "$d" ]]; then
+            extra_parts=$(find "$d" -type f \( -name '*.olean.server' -o -name '*.olean.private' \) -print -quit)
+            [[ -z $extra_parts ]] || die "forbidden extra olean part: $extra_parts"
+        fi
+    done
 }
 
 discover_modules() {
@@ -38,7 +65,7 @@ discover_modules() {
 # Wrap execution in main() so bash parses the entire script into memory before
 # Phase 2 runs, preventing build-time code from rewriting the script tail on disk.
 main() {
-    local script_path no_build=0 thm= cmr= target= mods=
+    local script_path no_build=0 thm= cmr= target= policy_target= policy_rel= mods=
     script_path="$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
     local replay=(SimplicityCore.Spec Simplicity2Lean)
 
@@ -53,6 +80,12 @@ main() {
         local contract=${thm%.*}
         [[ $contract != Spec ]] || die "missing contract prefix before Spec"
         target=${contract%.Spec}.Spec
+        policy_target=${target%.Spec}.Policy
+        case $policy_target in
+            Init|Init.*|SimplicityCore|SimplicityCore.*|Simplicity2Lean|Simplicity2Lean.*)
+                die "contract module may not use a trusted prefix: $target" ;;
+        esac
+        policy_rel=${policy_target//./\/}
         mods=$target
         replay+=("$target")
         cd -- "$1"
@@ -65,15 +98,24 @@ main() {
         if [[ $mods == *$'\n'Examples* ]]; then replay+=(Examples); fi
     fi
 
-    # 1. Pin trusted artifacts, toolchain binaries, Init oleans, and this script
-    # before building any untrusted contract.
-    lake build --wfail SimplicityCore.Spec Simplicity2Lean
     local lib="$PWD/.lake/build/lib/lean"
-    local spec="$PWD/.lake/packages/simplicity-spec/rust/crates/core/proofs/spec/.lake/build/lib/lean"
+    local spec_pkg="$PWD/.lake/packages/simplicity-spec/rust/crates/core/proofs/spec"
+    local spec_src="$PWD/.lake/packages/simplicity-spec/rust/crates/core/proofs/lean"
+    local spec="$spec_pkg/.lake/build/lib/lean"
+
+    # 1. Build trusted kernel roots (and rebuild the audited Policy.lean from
+    # source in verify mode, discarding any pre-existing Policy.olean) before
+    # touching any untrusted contract code.
+    if [[ -n $policy_rel ]]; then
+        rm -f "$lib/${policy_rel}".{olean,olean.server,olean.private,ilean,ir} \
+              "$PWD/.lake/build/ir/${policy_rel}".*
+    fi
+    lake build --wfail SimplicityCore.Spec Simplicity2Lean ${policy_target:+"$policy_target"}
     local lean_bin checker_bin init_dir
     lean_bin=$(lake env which lean)
     checker_bin=$(lake env which leanchecker)
-    init_dir="$(lake env lean --print-libdir)/lean"
+    init_dir=$(lake env lean --print-libdir)
+    check_no_shadow_libs
     local before after
     before=$(snapshot_trusted_artifacts)
     [[ -n $before ]] || die "no trusted Lean artifacts"
@@ -82,13 +124,14 @@ main() {
     # (skipped in --no-build mode for split-trust-domain verification).
     if [[ $no_build == 0 ]]; then
         lake build --wfail ${target:+"$target"}
+        check_no_shadow_libs
         after=$(snapshot_trusted_artifacts)
-        [[ $before == "$after" ]] || die "trusted Lean artifacts or toolchain changed during build"
+        [[ $before == "$after" ]] || die "trusted Lean sources, artifacts, or toolchain changed during build"
     fi
 
     # 3. Pass arguments as data. Never load contract code or environment extensions.
-    local extra
-    extra=$(lake env lean -DwarningAsError=true --stdin --run - "$lib" "$spec" "$mods" "$thm" "$cmr" <<'LEAN'
+    local out
+    out=$(lake env lean -DwarningAsError=true --stdin --run - "$lib" "$spec" "$mods" "$thm" "$cmr" <<'LEAN'
 import Lean
 open Lean
 
@@ -138,7 +181,7 @@ private def policyDecls (env : Environment) (policyMod root : Name) : IO (Array 
   return owned.qsort (·.toString < ·.toString)
 
 private def checkContract (env : Environment) (trusted : NameHashSet)
-    (spec policy thm : Name) (cmr : String) : IO Unit := do
+    (spec policy thm : Name) (cmr : String) : IO (Array String) := do
   if trustedPrefix spec || trustedPrefix policy then
     throw <| IO.userError s!"contract module may not use a trusted prefix: {spec}"
   let some (.thmInfo tv) := env.find? thm | throw <| IO.userError s!"expected theorem {thm}"
@@ -156,8 +199,27 @@ private def checkContract (env : Environment) (trusted : NameHashSet)
     throw <| IO.userError s!"{p}: policy must be {policy} declared in {policy}"
   checkPolicyImports env trusted policy
   let pdecls ← policyDecls env policy p
-  IO.eprintln s!"verified: {thm} : ElementsCertified {h} _ {p}"
-  IO.eprintln s!"policy declarations ({policy}): {String.intercalate ", " (pdecls.toList.map toString)}"
+  return #[
+    s!"verified: {thm} : ElementsCertified {h} _ {p}",
+    s!"policy declarations ({policy}): {String.intercalate ", " (pdecls.toList.map toString)}"
+  ]
+
+-- Check a single ConstantInfo directly (never relying solely on env.find?) and enqueue its deps.
+private def checkInfo (env : Environment) (m c : Name) (info : ConstantInfo) : IO (Array Name) := do
+  if info matches .axiomInfo _ then
+    unless (`Init).isPrefixOf m && [``propext, ``Classical.choice, ``Quot.sound].contains c do
+      throw <| IO.userError s!"{m}: forbidden axiom {c}"
+  unless (`Init).isPrefixOf m do
+    if info.isUnsafe then throw <| IO.userError s!"{m}: forbidden unsafe declaration {c}"
+    if info matches .opaqueInfo _ then throw <| IO.userError s!"{m}: forbidden opaque {c}"
+    if info.isPartial then
+      -- Lean emits partial implementation helpers for safe recursive definitions.
+      unless (c matches .str _ "_unsafe_rec") && env.isSafeDefinition c.getPrefix do
+        throw <| IO.userError s!"{m}: forbidden partial definition {c}"
+  let mut deps := info.getUsedConstantsAsSet.toArray
+  if let .recInfo r := info then
+    for rule in r.rules do deps := deps ++ rule.rhs.getUsedConstants
+  return deps
 
 -- Follow types, bodies and recursor rules directly, never the imported axiom cache.
 private def auditDecls (env : Environment) (roots : Array Name) : IO Nat := do
@@ -170,20 +232,8 @@ private def auditDecls (env : Environment) (roots : Array Name) : IO Nat := do
     seen := seen.insert c
     let some info := env.find? c | throw <| IO.userError s!"missing declaration {c}"
     let m ← owner env c
-    if info matches .axiomInfo _ then
-      unless (`Init).isPrefixOf m && [``propext, ``Classical.choice, ``Quot.sound].contains c do
-        throw <| IO.userError s!"{m}: forbidden axiom {c}"
-    unless (`Init).isPrefixOf m do
-      if info.isUnsafe then throw <| IO.userError s!"{m}: forbidden unsafe declaration {c}"
-      if info matches .opaqueInfo _ then throw <| IO.userError s!"{m}: forbidden opaque {c}"
-      if info.isPartial then
-        -- Lean emits partial implementation helpers for safe recursive definitions.
-        unless (c matches .str _ "_unsafe_rec") && env.isSafeDefinition c.getPrefix do
-          throw <| IO.userError s!"{m}: forbidden partial definition {c}"
-    for dep in info.getUsedConstantsAsSet do
+    for dep in (← checkInfo env m c info) do
       unless seen.contains dep do work := work.push dep
-    if let .recInfo r := info then
-      for rule in r.rules do work := work ++ rule.rhs.getUsedConstants
   return seen.size
 
 def main (args : List String) : IO Unit := do
@@ -203,12 +253,34 @@ def main (args : List String) : IO Unit := do
   let sysroot ← IO.FS.realPath (← getLibDir (← findSysroot))
   let buildLibDir ← IO.FS.realPath lib
   let specLibDir ← IO.FS.realPath spec
+  let mut declared : Std.HashMap Name ConstantInfo := {}
+  let mut declCount := 0
   let mut roots := #[]
   let mut untrusted := #[]
   for m in env.header.moduleNames, md in env.header.moduleData do
     let isInit := (`Init).isPrefixOf m
     let isSpec := (`SimplicityCore.Spec).isPrefixOf m
     let isTrusted := trusted.contains m
+    if md.constNames.size != md.constants.size then
+      throw <| IO.userError s!"{m}: mismatched constNames/constants table"
+    let mut modSeen : NameHashSet := {}
+    for c in md.constNames, ci in md.constants do
+      if ci.name != c then
+        throw <| IO.userError s!"{m}: constant table name mismatch ({c} vs {ci.name})"
+      if !isInit then
+        if modSeen.contains c then
+          throw <| IO.userError s!"{m}: duplicate constant within module {c}"
+        modSeen := modSeen.insert c
+        if let some prev := declared.get? c then
+          match prev, ci with
+          | .thmInfo p, .thmInfo q =>
+            unless p.levelParams == q.levelParams && p.type == q.type do
+              throw <| IO.userError s!"{m}: conflicting duplicate theorem {c}"
+          | _, _ =>
+            throw <| IO.userError s!"{m}: duplicate constant declaration {c}"
+        -- Audit each module's own ConstantInfo directly so shadowing cannot hide axioms.
+        roots := roots ++ (← checkInfo env m c ci)
+      declared := declared.insert c ci
     if trustedPrefix m && !isTrusted then
       throw <| IO.userError s!"planted module under trusted prefix: {m}"
     unless verify || isTrusted || mods.contains m do
@@ -219,31 +291,40 @@ def main (args : List String) : IO Unit := do
       throw <| IO.userError s!"{m}: resolved outside {dir} ({path})"
     if isInit then continue
     if md.isModule then throw <| IO.userError s!"{m}: module system forbidden"
+    for ext in #[".server", ".private"] do
+      if ← System.FilePath.pathExists ⟨path.toString ++ ext⟩ then
+        throw <| IO.userError s!"{m}: forbidden extra olean part {path}{ext}"
     if isTrusted then
       for imp in md.imports do
         unless trusted.contains imp.module do throw <| IO.userError s!"{m}: forbidden import {imp.module}"
     else
       untrusted := untrusted.push m
-    if !verify || m == specMod || m == policyMod || (`Simplicity2Lean).isPrefixOf m then
-      roots := roots ++ md.constNames
-  if verify then checkContract env trusted specMod policyMod thm.toName cmr
+    -- Audit every non-Init module's declarations so no helper module can hide axioms.
+    declCount := declCount + md.constNames.size
+    roots := roots ++ md.constNames
+  let mut msgs := #[]
+  if verify then msgs := msgs ++ (← checkContract env trusted specMod policyMod thm.toName cmr)
   let reachable ← auditDecls env roots
-  IO.eprintln s!"kernel audit passed: {roots.size} declarations, {reachable} reachable"
-  -- leanchecker replays only named prefixes. Include sibling modules such as Skel and Policy.
+  msgs := msgs.push s!"kernel audit passed: {declCount} declarations, {reachable} reachable"
   if verify then
-    IO.eprintln s!"untrusted modules replayed: {String.intercalate ", " (untrusted.toList.map toString)}"
+    msgs := msgs.push s!"untrusted modules replayed: {String.intercalate ", " (untrusted.toList.map toString)}"
     for m in untrusted do
-      if m != specMod then IO.println m
+      if m != specMod then IO.println s!"MOD {m}"
+  for msg in msgs do IO.println s!"MSG {msg}"
 LEAN
-    ) || { echo "$extra" >&2; exit 1; }
+    ) || { echo "$out" >&2; exit 1; }
 
     # 4. Independently replay declarations with the kernel, including skipKernelTC builds.
-    local mod
-    while IFS= read -r mod; do
-        if [[ -n $mod ]]; then replay+=("$mod"); fi
-    done <<< "$extra"
+    local line summary=()
+    while IFS= read -r line; do
+        case $line in
+            "MOD "*) replay+=("${line#MOD }") ;;
+            "MSG "*) summary+=("${line#MSG }") ;;
+        esac
+    done <<< "$out"
     lake env leanchecker "${replay[@]}"
+    # Print verdict lines only after kernel replay succeeds.
+    for line in "${summary[@]}"; do echo "$line" >&2; done
 }
 
-main "$@"
-exit $?
+main "$@"; exit $?

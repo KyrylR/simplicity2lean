@@ -26,10 +26,10 @@ verify-examples:
 
 extract-examples:
     cargo build --locked
-    simc -a examples/p2pk/p2pk.args examples/p2pk/p2pk.simf | target/debug/simplicity2lean extract - --module Examples.P2PK --out-dir lean/Examples/P2PK
-    simc examples/p2ms/p2ms.simf | target/debug/simplicity2lean extract - --module Examples.P2MS --out-dir lean/Examples/P2MS
-    simc -Z enums examples/last_will/last_will.simf | target/debug/simplicity2lean extract - --module Examples.LastWill --out-dir lean/Examples/LastWill
-    simc examples/hash_loop/hash_loop.simf | target/debug/simplicity2lean extract - --module Examples.HashLoop --out-dir lean/Examples/HashLoop
+    simc -a examples/p2pk/p2pk.args examples/p2pk/p2pk.simf | cargo run --quiet --locked -- extract - --module Examples.P2PK --out-dir lean/Examples/P2PK
+    simc examples/p2ms/p2ms.simf | cargo run --quiet --locked -- extract - --module Examples.P2MS --out-dir lean/Examples/P2MS
+    simc -Z enums examples/last_will/last_will.simf | cargo run --quiet --locked -- extract - --module Examples.LastWill --out-dir lean/Examples/LastWill
+    simc examples/hash_loop/hash_loop.simf | cargo run --quiet --locked -- extract - --module Examples.HashLoop --out-dir lean/Examples/HashLoop
 
 fix:
     cargo clippy --all-targets --locked --fix --allow-dirty --allow-staged
