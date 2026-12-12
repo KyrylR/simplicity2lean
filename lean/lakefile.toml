@@ -1,6 +1,6 @@
 name = "simplicity2lean"
 version = "0.1.0"
-defaultTargets = ["Simplicity2Lean"]
+defaultTargets = ["Simplicity2Lean", "Examples"]
 
 [leanOptions]
 autoImplicit = false
@@ -13,3 +13,6 @@ subDir = "rust/crates/core/proofs/spec"
 
 [[lean_lib]]
 name = "Simplicity2Lean"
+
+[[lean_lib]]
+name = "Examples"
