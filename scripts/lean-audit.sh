@@ -8,14 +8,47 @@
 set -euo pipefail
 export LC_ALL=C
 export LEAN_ABORT_ON_PANIC=1
+export LAKE_ARTIFACT_CACHE=false
+unset LAKE_CACHE_DIR
 
 die() { echo "error: $*" >&2; exit 1; }
+
+check_no_symlink() {
+    local p
+    for p in "$@"; do
+        [[ ! -L "$p" ]] || die "forbidden symlink: $p"
+    done
+}
+
+check_spec_checkout() {
+    [[ ! -L "$spec_repo" && -d "$spec_repo/.git" && ! -L "$spec_repo/.git" ]] ||
+        die "missing or invalid simplicity-spec git checkout: $spec_repo"
+    local expected_rev actual_rev dirty
+    expected_rev=$(sed -n 's/.*"rev":[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$PWD/lake-manifest.json")
+    [[ $expected_rev =~ ^[0-9a-f]{40}$ ]] ||
+        die "could not determine unique pinned simplicity-spec rev from lake-manifest.json"
+    actual_rev=$(git -C "$spec_repo" rev-parse --verify HEAD) ||
+        die "failed to read simplicity-spec HEAD"
+    [[ $actual_rev == "$expected_rev" ]] ||
+        die "simplicity-spec HEAD ($actual_rev) does not match manifest ($expected_rev)"
+    dirty=$(git -C "$spec_repo" status --porcelain --untracked-files=all) ||
+        die "failed to inspect simplicity-spec working tree"
+    [[ -z $dirty ]] || die "simplicity-spec checkout has local modifications"
+    dirty=$(git -C "$spec_repo" status --porcelain --untracked-files=all --ignored -- \
+        rust/crates/core/proofs/lean \
+        rust/crates/core/proofs/spec/lakefile.toml \
+        rust/crates/core/proofs/spec/lake-manifest.json \
+        rust/crates/core/proofs/spec/lean-toolchain) ||
+        die "failed to inspect simplicity-spec proofs tree"
+    [[ -z $dirty ]] || die "simplicity-spec proofs tree contains ignored or untracked files"
+}
 
 snapshot_trusted_artifacts() {
     local digest=(sha256sum)
     command -v sha256sum >/dev/null || digest=(shasum -a 256)
-    [[ -f "$lib/Simplicity2Lean.olean" && -f "$spec/SimplicityCore/Spec.olean" && -f "$init_dir/Init.olean" ]] ||
-        die "missing Simplicity2Lean, SimplicityCore.Spec, or Init.olean build"
+    [[ -f "$lib/Simplicity2Lean.olean" && -f "$spec/SimplicityCore/Spec.olean" && \
+       -f "$init_dir/Init.olean" && -f "$init_dir/Std.olean" && -f "$init_dir/Lean.olean" ]] ||
+        die "missing Simplicity2Lean, SimplicityCore.Spec, Init, Std, or Lean .olean build"
     if [[ -n $policy_rel ]]; then
         [[ -f "$PWD/${policy_rel}.lean" && -f "$lib/${policy_rel}.olean" ]] ||
             die "missing audited Policy source or olean for $policy_target"
@@ -27,14 +60,17 @@ snapshot_trusted_artifacts() {
         "$PWD/lakefile.toml" "$PWD/lake-manifest.json" "$PWD/lean-toolchain" \
         "$PWD/Simplicity2Lean.lean" \
         "$spec_pkg/lakefile.toml" "$spec_src/SimplicityCore/Spec.lean" \
-        "$lib/Simplicity2Lean.olean" "$spec/SimplicityCore/Spec.olean" "$init_dir/Init.olean") || return 1
+        "$lib/Simplicity2Lean.olean" "$spec/SimplicityCore/Spec.olean" \
+        "$init_dir/Init.olean" "$init_dir/Std.olean" "$init_dir/Lean.olean") || return 1
     out+="$part"$'\n'
-    local extra_init
-    for extra_init in "$init_dir/Init.olean.server" "$init_dir/Init.olean.private" "$init_dir/Init.ir"; do
-        if [[ -f "$extra_init" ]]; then
-            part=$("${digest[@]}" "$extra_init") || return 1
-            out+="$part"$'\n'
-        fi
+    local tc_mod extra_tc
+    for tc_mod in Init Std Lean; do
+        for extra_tc in "$init_dir/$tc_mod.olean.server" "$init_dir/$tc_mod.olean.private" "$init_dir/$tc_mod.ir"; do
+            if [[ -f "$extra_tc" || -L "$extra_tc" ]]; then
+                part=$("${digest[@]}" "$extra_tc") || return 1
+                out+="$part"$'\n'
+            fi
+        done
     done
     if [[ -n $policy_rel ]]; then
         part=$("${digest[@]}" "$PWD/${policy_rel}.lean" "$lib/${policy_rel}.olean") || return 1
@@ -44,11 +80,12 @@ snapshot_trusted_artifacts() {
         \( -name '*.dylib' -o -name '*.so' -o -name '*.so.*' \) \
         -exec "${digest[@]}" {} +) || return 1
     out+="$part"$'\n'
-    part=$(find "$PWD/Simplicity2Lean" "$spec_src/SimplicityCore/Spec" -type f -name '*.lean' \
+    part=$(find "$PWD/Simplicity2Lean" "$spec_src/SimplicityCore/Spec" \
+        \( -type f -o -type l \) -name '*.lean' \
         -exec "${digest[@]}" {} +) || return 1
     out+="$part"$'\n'
     part=$(find "$lib/Simplicity2Lean" "$spec/SimplicityCore/Spec" \
-        "$init_dir/Init" "$init_dir/Std" "$init_dir/Lean" -type f \
+        "$init_dir/Init" "$init_dir/Std" "$init_dir/Lean" \( -type f -o -type l \) \
         \( -name '*.olean' -o -name '*.olean.server' -o -name '*.olean.private' -o -name '*.ir' \) \
         -exec "${digest[@]}" {} +) || return 1
     out+="$part"
@@ -56,20 +93,43 @@ snapshot_trusted_artifacts() {
 }
 
 check_workspace_hygiene() {
-    local d p bad
+    check_no_symlink \
+        "$PWD/.lake" "$PWD/.lake/build" "$PWD/.lake/build/lib" "$lib" "$PWD/.lake/build/ir" \
+        "$PWD/.lake/packages" "$spec_repo" \
+        "$spec_pkg/.lake" "$spec_pkg/.lake/build" "$spec_pkg/.lake/build/lib" "$spec" "$spec_pkg/.lake/build/ir" \
+        "$PWD/lakefile.toml" "$PWD/lake-manifest.json" "$PWD/lean-toolchain" \
+        "$PWD/Simplicity2Lean.lean" "$PWD/Simplicity2Lean" \
+        "$spec_pkg/lakefile.toml" "$spec_src/SimplicityCore" \
+        "$spec_src/SimplicityCore/Spec.lean" "$spec_src/SimplicityCore/Spec"
+    if [[ -n $policy_rel ]]; then
+        local cur="$PWD" rest="$policy_rel" seg
+        while [[ $rest == */* ]]; do
+            seg=${rest%%/*}
+            cur="$cur/$seg"
+            check_no_symlink "$cur"
+            rest=${rest#*/}
+        done
+        check_no_symlink "$cur/$rest" "$PWD/${policy_rel}.lean"
+    fi
+    local d p ext bad
     for d in "$lib" "$spec"; do
         for p in Init Std Lean Lake; do
-            if [[ -L "$d/$p" || -e "$d/$p" || -L "$d/$p.olean" || -e "$d/$p.olean" || \
-                  -L "$d/$p.olean.server" || -e "$d/$p.olean.server" || \
-                  -L "$d/$p.olean.private" || -e "$d/$p.olean.private" ]]; then
-                die "forbidden shadowing artifact for $p under $d"
-            fi
+            for ext in "" ".olean" ".olean.server" ".olean.private" ".ir" ".ilean" ".trace" ".ltar"; do
+                if [[ -L "$d/$p$ext" || -e "$d/$p$ext" ]]; then
+                    die "forbidden shadowing artifact for $p under $d"
+                fi
+            done
         done
         if [[ -d "$d" ]]; then
+            bad=$(find "$d" \( -name '*.olean.server' -o -name '*.olean.private' -o -name '*.ir' \) -print -quit)
+            [[ -z $bad ]] || die "forbidden extra olean/ir part: $bad"
+        fi
+    done
+    for d in "$lib" "$PWD/.lake/build/ir" "$spec" "$spec_pkg/.lake/build/ir" \
+             "$PWD/Simplicity2Lean" "$spec_src/SimplicityCore"; do
+        if [[ -d "$d" ]]; then
             bad=$(find "$d" -type l -print -quit)
-            [[ -z $bad ]] || die "forbidden symlink in lean build tree: $bad"
-            bad=$(find "$d" \( -name '*.olean.server' -o -name '*.olean.private' \) -print -quit)
-            [[ -z $bad ]] || die "forbidden extra olean part: $bad"
+            [[ -z $bad ]] || die "forbidden symlink in lean workspace: $bad"
         fi
     done
 }
@@ -111,14 +171,162 @@ private def plainModuleParts : Name → Option (List String)
     if plainComponent s then (plainModuleParts p).map (· ++ [s]) else none
   | .num _ _ => none
 
+private def isPrintableAscii (c : Char) : Bool := 32 ≤ c.val && c.val ≤ 126
+
 private def sanitizeLine (s : String) : IO String := do
-  if s.any (fun c => c.val < 32 || c.val == 127) then
-    throw <| IO.userError "forbidden control character in audit output"
+  if s.any (!isPrintableAscii ·) then
+    throw <| IO.userError "forbidden non-ASCII or control character in audit output"
   return s
 
-private def owner (env : Environment) (c : Name) : IO Name := do
-  let some i := env.getModuleIdxFor? c | throw <| IO.userError s!"missing owner for {c}"
-  return env.header.moduleNames[i.toNat]!
+private def sanitizeErr (s : String) : String :=
+  String.ofList (s.toList.map fun c => if isPrintableAscii c || c == '\n' then c else '?')
+
+private def owner (declOwner : Std.HashMap Name Name) (c : Name) : IO Name := do
+  let some m := declOwner.get? c | throw <| IO.userError s!"missing owner for {c}"
+  return m
+
+-- Canonical AST reconstruction: rebuild every Name, Level, and Expr through Lean's
+-- constructors and assert every cached hash/data word matches, closing forged
+-- Expr.data / Level.data / Name.hash attacks before anything reaches the C++ kernel.
+private structure RawExprKey where
+  e : Expr
+
+private instance : Hashable RawExprKey where
+  hash k := k.e.data.hash
+
+private instance : BEq RawExprKey where
+  beq a b := a.e.data == b.e.data && Expr.equal a.e b.e
+
+private def rebuildName (n : Name) : IO Name := do
+  let r ← match n with
+    | .anonymous => pure .anonymous
+    | .str p s => pure (.str (← rebuildName p) s)
+    | .num p i => pure (.num (← rebuildName p) i)
+  unless r.hash == n.hash do
+    throw <| IO.userError s!"forged Name.hash in {r}"
+  return r
+
+private def rebuildLevel (u : Level) : IO Level := do
+  let r ← match u with
+    | .zero => pure .zero
+    | .succ v => pure (.succ (← rebuildLevel v))
+    | .max v w => pure (.max (← rebuildLevel v) (← rebuildLevel w))
+    | .imax v w => pure (.imax (← rebuildLevel v) (← rebuildLevel w))
+    | .param n => pure (.param (← rebuildName n))
+    | .mvar _ => throw <| IO.userError "forbidden Level.mvar in declaration"
+  unless r.data == u.data do
+    throw <| IO.userError s!"forged Level.data in {r}"
+  return r
+
+private def rebuildBinderInfo : BinderInfo → BinderInfo
+  | .default => .default
+  | .implicit => .implicit
+  | .strictImplicit => .strictImplicit
+  | .instImplicit => .instImplicit
+
+private abbrev ExprMemo := Std.HashMap RawExprKey Expr
+
+private partial def rebuildExpr (e : Expr) : StateT ExprMemo IO Expr := do
+  let key : RawExprKey := ⟨e⟩
+  if let some r := (← get).get? key then
+    return r
+  let r ← match e with
+    | .bvar i => pure (.bvar i)
+    | .fvar _ => throw <| IO.userError "forbidden Expr.fvar in declaration"
+    | .mvar _ => throw <| IO.userError "forbidden Expr.mvar in declaration"
+    | .sort u => pure (.sort (← liftM (rebuildLevel u)))
+    | .const n us => pure (.const (← liftM (rebuildName n)) (← liftM (us.mapM rebuildLevel)))
+    | .app f a => pure (.app (← rebuildExpr f) (← rebuildExpr a))
+    | .lam n t b bi =>
+      pure (.lam (← liftM (rebuildName n)) (← rebuildExpr t) (← rebuildExpr b) (rebuildBinderInfo bi))
+    | .forallE n t b bi =>
+      pure (.forallE (← liftM (rebuildName n)) (← rebuildExpr t) (← rebuildExpr b) (rebuildBinderInfo bi))
+    | .letE n t v b nd =>
+      pure (.letE (← liftM (rebuildName n)) (← rebuildExpr t) (← rebuildExpr v) (← rebuildExpr b) (if nd then true else false))
+    | .lit (.natVal v) => pure (.lit (.natVal v))
+    | .lit (.strVal v) => pure (.lit (.strVal v))
+    | .mdata _ b => pure (.mdata MData.empty (← rebuildExpr b))
+    | .proj s i b => pure (.proj (← liftM (rebuildName s)) i (← rebuildExpr b))
+  unless r.data == e.data do
+    throw <| IO.userError "forged Expr.data in declaration"
+  modify (·.insert key r)
+  return r
+
+private def rebuildHints : ReducibilityHints → ReducibilityHints
+  | .opaque => .opaque
+  | .abbrev => .abbrev
+  | .regular h => .regular h
+
+private def rebuildSafety : DefinitionSafety → DefinitionSafety
+  | .unsafe => .unsafe
+  | .safe => .safe
+  | .partial => .partial
+
+private def rebuildConstantInfo (ci : ConstantInfo) : StateT ExprMemo IO ConstantInfo := do
+  match ci with
+  | .thmInfo v =>
+    return .thmInfo {
+      name := ← liftM (rebuildName v.name)
+      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      type := ← rebuildExpr v.type
+      value := ← rebuildExpr v.value
+      all := ← liftM (v.all.mapM rebuildName)
+    }
+  | .defnInfo v =>
+    return .defnInfo {
+      name := ← liftM (rebuildName v.name)
+      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      type := ← rebuildExpr v.type
+      value := ← rebuildExpr v.value
+      hints := rebuildHints v.hints
+      safety := rebuildSafety v.safety
+      all := ← liftM (v.all.mapM rebuildName)
+    }
+  | .inductInfo v =>
+    return .inductInfo {
+      name := ← liftM (rebuildName v.name)
+      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      type := ← rebuildExpr v.type
+      numParams := v.numParams
+      numIndices := v.numIndices
+      all := ← liftM (v.all.mapM rebuildName)
+      ctors := ← liftM (v.ctors.mapM rebuildName)
+      numNested := v.numNested
+      isRec := if v.isRec then true else false
+      isUnsafe := if v.isUnsafe then true else false
+      isReflexive := if v.isReflexive then true else false
+    }
+  | .ctorInfo v =>
+    return .ctorInfo {
+      name := ← liftM (rebuildName v.name)
+      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      type := ← rebuildExpr v.type
+      induct := ← liftM (rebuildName v.induct)
+      cidx := v.cidx
+      numParams := v.numParams
+      numFields := v.numFields
+      isUnsafe := if v.isUnsafe then true else false
+    }
+  | .recInfo v =>
+    let rules ← v.rules.mapM fun r => do
+      pure { ctor := ← liftM (rebuildName r.ctor), nfields := r.nfields, rhs := ← rebuildExpr r.rhs }
+    return .recInfo {
+      name := ← liftM (rebuildName v.name)
+      levelParams := ← liftM (v.levelParams.mapM rebuildName)
+      type := ← rebuildExpr v.type
+      all := ← liftM (v.all.mapM rebuildName)
+      numParams := v.numParams
+      numIndices := v.numIndices
+      numMotives := v.numMotives
+      numMinors := v.numMinors
+      rules
+      k := if v.k then true else false
+      isUnsafe := if v.isUnsafe then true else false
+    }
+  | _ => throw <| IO.userError s!"forbidden declaration kind for {ci.name}"
+
+private def exprEq (a b : Expr) : Bool :=
+  a.data == b.data && Expr.equal a b
 
 private def hintsEq : ReducibilityHints → ReducibilityHints → Bool
   | .opaque, .opaque => true
@@ -127,33 +335,33 @@ private def hintsEq : ReducibilityHints → ReducibilityHints → Bool
   | _, _ => false
 
 private def ruleEq (a b : RecursorRule) : Bool :=
-  a.ctor == b.ctor && a.nfields == b.nfields && a.rhs == b.rhs
+  a.ctor == b.ctor && a.nfields == b.nfields && exprEq a.rhs b.rhs
 
 private def rulesEq : List RecursorRule → List RecursorRule → Bool
   | [], [] => true
   | a :: as, b :: bs => ruleEq a b && rulesEq as bs
   | _, _ => false
 
--- Compare every field of a stored non-Init ConstantInfo against the C++ kernel's
--- freshly replayed ConstantInfo (defeating crafted quotInfo / inductInfo / mutual metadata).
+-- Compare every field of a canonically rebuilt ConstantInfo against the C++ kernel's
+-- freshly replayed ConstantInfo using exact Expr.equal + data equality.
 private def constantInfoEq : ConstantInfo → ConstantInfo → Bool
   | .thmInfo a, .thmInfo b =>
-    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type &&
-      a.value == b.value && a.all == b.all
+    a.name == b.name && a.levelParams == b.levelParams && exprEq a.type b.type &&
+      exprEq a.value b.value && a.all == b.all
   | .defnInfo a, .defnInfo b =>
-    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type &&
-      a.value == b.value && hintsEq a.hints b.hints && a.safety == b.safety && a.all == b.all
+    a.name == b.name && a.levelParams == b.levelParams && exprEq a.type b.type &&
+      exprEq a.value b.value && hintsEq a.hints b.hints && a.safety == b.safety && a.all == b.all
   | .inductInfo a, .inductInfo b =>
-    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type &&
+    a.name == b.name && a.levelParams == b.levelParams && exprEq a.type b.type &&
       a.numParams == b.numParams && a.numIndices == b.numIndices &&
       a.all == b.all && a.ctors == b.ctors && a.numNested == b.numNested &&
       a.isRec == b.isRec && a.isUnsafe == b.isUnsafe && a.isReflexive == b.isReflexive
   | .ctorInfo a, .ctorInfo b =>
-    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type &&
+    a.name == b.name && a.levelParams == b.levelParams && exprEq a.type b.type &&
       a.induct == b.induct && a.cidx == b.cidx && a.numParams == b.numParams &&
       a.numFields == b.numFields && a.isUnsafe == b.isUnsafe
   | .recInfo a, .recInfo b =>
-    a.name == b.name && a.levelParams == b.levelParams && a.type == b.type &&
+    a.name == b.name && a.levelParams == b.levelParams && exprEq a.type b.type &&
       a.all == b.all && a.numParams == b.numParams && a.numIndices == b.numIndices &&
       a.numMotives == b.numMotives && a.numMinors == b.numMinors &&
       rulesEq a.rules b.rules && a.k == b.k && a.isUnsafe == b.isUnsafe
@@ -181,7 +389,7 @@ private def expectedHash (cmr : String) : IO Expr := do
     hash := mkApp hash (mkApp2 (mkConst ``BitVec.ofNat) (mkRawNatLit 32) (mkRawNatLit w))
   return hash
 
-private def policyDecls (env : Environment) (kenv : Kernel.Environment) (policyMod root : Name) : IO (Array Name) := do
+private def policyDecls (declOwner : Std.HashMap Name Name) (kenv : Kernel.Environment) (policyMod root : Name) : IO (Array Name) := do
   let mut work := #[root]
   let mut seen : NameHashSet := {}
   let mut owned := #[]
@@ -191,31 +399,32 @@ private def policyDecls (env : Environment) (kenv : Kernel.Environment) (policyM
     if seen.contains c then continue
     seen := seen.insert c
     let some info := kenv.find? c | continue
-    if (← owner env c) == policyMod then
+    if (← owner declOwner c) == policyMod then
       owned := owned.push c
       for dep in info.getUsedConstantsAsSet do
         unless seen.contains dep do work := work.push dep
   return owned.qsort (·.toString < ·.toString)
 
-private def checkContract (env : Environment) (kenv : Kernel.Environment) (trusted : NameHashSet)
+private def checkContract (env : Environment) (declOwner : Std.HashMap Name Name)
+    (kenv : Kernel.Environment) (trusted : NameHashSet)
     (spec policy thm : Name) (cmr : String) : IO (Array String) := do
   if trustedPrefix spec || trustedPrefix policy then
     throw <| IO.userError s!"contract module may not use a trusted prefix: {spec}"
   let some (.thmInfo tv) := kenv.find? thm | throw <| IO.userError s!"expected theorem {thm}"
-  unless tv.levelParams.isEmpty && (← owner env thm) == spec do
+  unless tv.levelParams.isEmpty && (← owner declOwner thm) == spec do
     throw <| IO.userError s!"{thm}: expected a monomorphic theorem in {spec}"
   -- The certificate itself binds the skeleton to H. Do not reduce or constrain k.
   let .app (.app (.app (.const `Simplicity2Lean.ElementsCertified []) (.const h [])) _) (.const p []) :=
       tv.type | throw <| IO.userError s!"{thm}: expected ElementsCertified H k P with named H and P"
-  unless (← owner env `Simplicity2Lean.ElementsCertified) == `Simplicity2Lean.Elements do
+  unless (← owner declOwner `Simplicity2Lean.ElementsCertified) == `Simplicity2Lean.Elements do
     throw <| IO.userError "untrusted ElementsCertified"
   let some (.defnInfo hv) := kenv.find? h | throw <| IO.userError s!"expected CMR definition {h}"
-  unless hv.safety == .safe && hv.levelParams.isEmpty && hv.value == (← expectedHash cmr) do
+  unless hv.safety == .safe && hv.levelParams.isEmpty && exprEq hv.value (← expectedHash cmr) do
     throw <| IO.userError s!"{h}: expected canonical CMR {cmr}"
-  unless p == policy && (← owner env p) == policy do
+  unless p == policy && (← owner declOwner p) == policy do
     throw <| IO.userError s!"{p}: policy must be {policy} declared in {policy}"
   checkPolicyImports env trusted policy
-  let pdecls ← policyDecls env kenv policy p
+  let pdecls ← policyDecls declOwner kenv policy p
   return #[
     ← sanitizeLine s!"verified: {thm} : ElementsCertified {h} _ {p}",
     ← sanitizeLine s!"policy declarations ({policy}): {String.intercalate ", " (pdecls.toList.map toString)}"
@@ -245,7 +454,7 @@ private def isSafeDefK (kenv : Kernel.Environment) (c : Name) : Bool :=
   | _ => false
 
 -- Follow types, bodies and recursor rules directly in the kernel-replayed environment.
-private def auditDecls (env : Environment) (kenv : Kernel.Environment) (roots : Array Name) : IO Nat := do
+private def auditDecls (declOwner : Std.HashMap Name Name) (kenv : Kernel.Environment) (roots : Array Name) : IO Nat := do
   let mut work := roots
   let mut seen : NameHashSet := {}
   while !work.isEmpty do
@@ -254,12 +463,12 @@ private def auditDecls (env : Environment) (kenv : Kernel.Environment) (roots : 
     if seen.contains c then continue
     seen := seen.insert c
     let some info := kenv.find? c | throw <| IO.userError s!"missing replayed declaration {c}"
-    let m ← owner env c
+    let m ← owner declOwner c
     for dep in (← checkInfo (isSafeDefK kenv) m c info) do
       unless seen.contains dep do work := work.push dep
   return seen.size
 
-def main (args : List String) : IO Unit := do
+private def runMain (args : List String) : IO Unit := do
   let [lib, spec, names, thm, cmr] := args | throw <| IO.userError "invalid audit arguments"
   let mods := (names.splitOn "\n").toArray.map String.toName
   let verify := !thm.isEmpty
@@ -277,8 +486,10 @@ def main (args : List String) : IO Unit := do
   let buildLibDir ← IO.FS.realPath lib
   let specLibDir ← IO.FS.realPath spec
   let mut declared : Std.HashMap Name (Bool × ConstantInfo) := {}
+  let mut declOwner : Std.HashMap Name Name := {}
   let mut untrustedMap : Std.HashMap Name ConstantInfo := {}
   let mut untrustedChecks : Array (Name × Name × ConstantInfo) := #[]
+  let mut memo : ExprMemo := {}
   let mut declCount := 0
   let mut roots := #[]
   let mut untrusted := #[]
@@ -312,18 +523,28 @@ def main (args : List String) : IO Unit := do
         if !isInit then
           match prev, ci with
           | .thmInfo p, .thmInfo q =>
-            unless p.levelParams == q.levelParams && p.type == q.type && p.all == q.all do
+            unless p.levelParams == q.levelParams && exprEq p.type q.type && p.all == q.all do
               throw <| IO.userError s!"{m}: conflicting duplicate theorem {c}"
           | _, _ =>
             throw <| IO.userError s!"{m}: duplicate constant declaration {c}"
       else
         declared := declared.insert c (isTrusted, ci)
+        declOwner := declOwner.insert c m
       if !isInit then
-        roots := roots ++ (← checkInfo env.isSafeDefinition m c ci)
-        if !isTrusted then
-          untrustedMap := untrustedMap.insert c ci
-          untrustedChecks := untrustedChecks.push (m, c, ci)
+        let deps ← checkInfo env.isSafeDefinition m c ci
+        if isTrusted then
+          roots := roots ++ deps
+        else
+          let rc ← rebuildName c
+          let (rci, memo') ← (rebuildConstantInfo ci).run memo
+          memo := memo'
+          unless rc == rci.name && rc.hash == c.hash do
+            throw <| IO.userError s!"{m}: rebuilt constant name mismatch ({rc} vs {rci.name})"
+          roots := roots ++ (← checkInfo env.isSafeDefinition m rc rci)
+          untrustedMap := untrustedMap.insert rc rci
+          untrustedChecks := untrustedChecks.push (m, rc, rci)
     if isInit then continue
+    discard (rebuildName m)
     -- Require exact ASCII module components and exact case-sensitive canonical .olean path
     -- so leanchecker replays the exact file audited here (closing symlink/_hyg/case decoys).
     let some parts := plainModuleParts m |
@@ -338,6 +559,9 @@ def main (args : List String) : IO Unit := do
       for ext in #[".server", ".private"] do
         if ← System.FilePath.pathExists ⟨p.toString ++ ext⟩ then
           throw <| IO.userError s!"{m}: forbidden extra olean part {p}{ext}"
+      let irPath := p.withExtension "ir"
+      if ← System.FilePath.pathExists irPath then
+        throw <| IO.userError s!"{m}: forbidden extra ir file {irPath}"
     if isTrusted then
       for imp in md.imports do
         unless trusted.contains imp.module do throw <| IO.userError s!"{m}: forbidden import {imp.module}"
@@ -345,34 +569,41 @@ def main (args : List String) : IO Unit := do
       untrusted := untrusted.push m
     declCount := declCount + md.constNames.size
     roots := roots ++ md.constNames
-  -- Replay EVERY untrusted constant from the trusted Phase-1 closure through the C++
-  -- Lean kernel and verify every stored ConstantInfo matches the kernel-replayed one
-  -- field-for-field (defeating crafted quotInfo / inductInfo / mutual metadata).
+  -- Replay EVERY canonically rebuilt untrusted constant from the trusted Phase-1 closure
+  -- through the C++ Lean kernel and verify every ConstantInfo matches the kernel-replayed
+  -- one field-for-field with exact Expr.equal + data equality.
   let replayed ← trustedEnv.replay untrustedMap
   let kenv := replayed.toKernelEnv
-  for (m, c, stored) in untrustedChecks do
-    if stored.isPartial then
+  for (m, c, rebuilt) in untrustedChecks do
+    if rebuilt.isPartial then
       -- Safe recursive defs emit a partial _unsafe_rec helper omitted by Environment.replay.
       unless (c matches .str _ "_unsafe_rec") && isSafeDefK kenv c.getPrefix do
         throw <| IO.userError s!"{m}: forbidden partial definition {c}"
       continue
     let some kci := kenv.find? c |
       throw <| IO.userError s!"{m}: constant {c} missing after kernel replay"
-    unless constantInfoEq stored kci do
+    unless constantInfoEq rebuilt kci do
       throw <| IO.userError s!"{m}: stored constant {c} disagrees with kernel replay"
   let mut msgs := #[]
-  if verify then msgs := msgs ++ (← checkContract env kenv trusted specMod policyMod thm.toName cmr)
+  if verify then msgs := msgs ++ (← checkContract env declOwner kenv trusted specMod policyMod thm.toName cmr)
   let safeRoots := roots.filter (fun c =>
     match kenv.find? c with
     | some _ => true
     | none => !((c matches .str _ "_unsafe_rec") && isSafeDefK kenv c.getPrefix))
-  let reachable ← auditDecls env kenv safeRoots
+  let reachable ← auditDecls declOwner kenv safeRoots
   msgs := msgs.push (← sanitizeLine s!"kernel audit passed: {declCount} declarations, {reachable} reachable")
   if verify then
     msgs := msgs.push (← sanitizeLine s!"untrusted modules replayed: {String.intercalate ", " (untrusted.toList.map toString)}")
     for m in untrusted do
       if m != specMod then IO.println s!"MOD {← sanitizeLine m.toString}"
   for msg in msgs do IO.println s!"MSG {msg}"
+
+def main (args : List String) : IO Unit := do
+  try
+    runMain args
+  catch e =>
+    IO.eprintln (sanitizeErr s!"error: {e}")
+    IO.Process.exit 1
 LEAN
 }
 
@@ -413,28 +644,28 @@ main() {
     fi
 
     local lib="$PWD/.lake/build/lib/lean"
-    local spec_pkg="$PWD/.lake/packages/simplicity-spec/rust/crates/core/proofs/spec"
-    local spec_src="$PWD/.lake/packages/simplicity-spec/rust/crates/core/proofs/lean"
+    local spec_repo="$PWD/.lake/packages/simplicity-spec"
+    local spec_pkg="$spec_repo/rust/crates/core/proofs/spec"
+    local spec_src="$spec_repo/rust/crates/core/proofs/lean"
     local spec="$spec_pkg/.lake/build/lib/lean"
 
-    # 0. Check workspace hygiene BEFORE Phase 1 runs so planted Init/Lean shadows
-    # or symlinks cannot be loaded by Lake or followed by rm.
+    # 0. Check workspace hygiene (and pinned simplicity-spec checkout if present)
+    # BEFORE Phase 1 runs so planted shadows or symlinks cannot be loaded or followed.
     check_workspace_hygiene
+    if [[ -e "$spec_repo" ]]; then check_spec_checkout; fi
 
-    # 1. Build trusted kernel roots (and rebuild the audited Policy.lean from
-    # source in verify mode, discarding any pre-existing Policy.olean — and in
-    # --no-build mode also discarding pre-existing Simplicity2Lean artifacts so
-    # reused workspaces cannot carry poisoned trusted oleans).
+    # 1. Discard all pre-existing trusted outputs (SimplicityCore.Spec, Simplicity2Lean,
+    # and the audited Policy) and rebuild them cleanly from local source with the Lake
+    # artifact cache disabled so reused workspaces cannot carry stale or poisoned oleans.
+    rm -rf "$lib/Simplicity2Lean" "$PWD/.lake/build/ir/Simplicity2Lean" \
+           "$spec/SimplicityCore" "$spec_pkg/.lake/build/ir/SimplicityCore"
+    rm -f "$lib/Simplicity2Lean".* "$PWD/.lake/build/ir/Simplicity2Lean".* \
+          "$spec/SimplicityCore".* "$spec_pkg/.lake/build/ir/SimplicityCore".*
     if [[ -n $policy_rel ]]; then
-        rm -f "$lib/${policy_rel}".{olean,olean.server,olean.private,ilean,ir} \
-              "$PWD/.lake/build/ir/${policy_rel}".*
-    fi
-    if [[ $no_build == 1 ]]; then
-        rm -rf "$lib/Simplicity2Lean" "$PWD/.lake/build/ir/Simplicity2Lean"
-        rm -f "$lib/Simplicity2Lean".{olean,olean.server,olean.private,ilean,ir} \
-              "$PWD/.lake/build/ir/Simplicity2Lean".*
+        rm -f "$lib/${policy_rel}".* "$PWD/.lake/build/ir/${policy_rel}".*
     fi
     lake --rehash --no-cache build --wfail SimplicityCore.Spec Simplicity2Lean ${policy_target:+"$policy_target"}
+    check_spec_checkout
     local lean_bin lake_bin checker_bin init_dir
     lean_bin=$(lake env which lean)
     lake_bin=$(lake env which lake)
@@ -442,21 +673,22 @@ main() {
     init_dir=$(lake env lean --print-libdir)
     check_workspace_hygiene
     local before after
-    before=$(snapshot_trusted_artifacts)
+    before=$(snapshot_trusted_artifacts) || die "failed to snapshot trusted artifacts"
     [[ -n $before ]] || die "no trusted Lean artifacts"
 
     # 2. Build only the requested spec, or all default targets for hygiene
     # (skipped in --no-build mode for split-trust-domain verification).
     if [[ $no_build == 0 ]]; then
         lake build --wfail ${target:+"$target"}
+        check_spec_checkout
         check_workspace_hygiene
-        after=$(snapshot_trusted_artifacts)
+        after=$(snapshot_trusted_artifacts) || die "failed to snapshot trusted artifacts"
         [[ $before == "$after" ]] || die "trusted Lean sources, artifacts, or toolchain changed during build"
     fi
 
-    # 3. Data-only import + full non-Init C++ kernel replay from Init + constant comparison.
+    # 3. Data-only import + canonical AST rebuild + C++ kernel replay + exact field comparison.
     local out
-    out=$(run_audit) || { echo "$out" >&2; exit 1; }
+    out=$(run_audit) || { [[ -n $out ]] && echo "$out" >&2; exit 1; }
 
     # 4. Independently replay declarations with leanchecker as defense-in-depth.
     local line summary=()

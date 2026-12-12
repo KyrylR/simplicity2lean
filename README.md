@@ -37,13 +37,23 @@ backed by [`rust4simplicity`](https://github.com/KyrylR/rust4simplicity)
   macros), and `.olean` deserialization assumes well-formed binaries. When
   auditing untrusted contract proofs, build the contract in an isolated sandbox
   (with this repo, scripts, toolchain, and kernel read-only), copy only the
-  untrusted contract `.olean` files (never `Policy.olean` or `.olean.server` /
-  `.olean.private`) into a clean workspace holding the reviewed `Policy.lean`,
-  and run `./scripts/lean-audit.sh verify --no-build lean <Thm> <cmr-hex>`
-  (which deletes any stale `Policy.olean`, rebuilds `<Contract>.Policy` from
-  the local `Policy.lean`, rejects symlinks, non-canonical module/file names,
-  extra `.olean` parts, and any duplicate declarations involving untrusted
-  modules, audits every non-`Init` module, and replays them in `leanchecker`).
+  untrusted contract `.olean` files (never `Policy.olean`, `.olean.server`,
+  `.olean.private`, or `.ir`) into a clean workspace holding the reviewed
+  `Policy.lean`, and run `./scripts/lean-audit.sh verify --no-build lean <Thm> <cmr-hex>`
+  (which verifies the pinned `simplicity-spec` checkout, disables Lake's
+  artifact cache via `LAKE_ARTIFACT_CACHE=false`, deletes and cleanly rebuilds
+  `SimplicityCore.Spec`, `Simplicity2Lean`, and `<Contract>.Policy` from local
+  source, rejects symlinks, non-canonical module/file names, extra `.olean`/`.ir`
+  parts, and any duplicate declarations involving untrusted modules, rebuilds
+  every untrusted `Name`/`Level`/`Expr`/`ConstantInfo` through Lean's canonical
+  constructors to verify all cached `hash`/`data` words, replays them through
+  the C++ Lean kernel with exact `Expr.equal` field checks, and independently
+  replays all modules in `leanchecker`).
+
+> **Note:** The crates.io package (`simplicity2lean`) ships the standalone Rust
+> extractor CLI (`simplicity2lean extract`). Running the Lean 4 kernel proofs,
+> `scripts/lean-audit.sh`, and `just check` requires a checkout of this
+> repository.
 
 ## Layout
 
