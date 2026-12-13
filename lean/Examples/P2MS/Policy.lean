@@ -1,6 +1,6 @@
 import Simplicity2Lean.Elements
 
-open Simplicity Simplicity2Lean
+open Simplicity2Lean
 
 namespace Examples.P2MS
 

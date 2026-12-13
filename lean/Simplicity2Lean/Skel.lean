@@ -26,17 +26,15 @@ def Skel.cmr (jr : Merkle.JetRoot J) : Skel J → Hash256
   | .fail h₁ h₂ => Merkle.cmrFail h₁ h₂ | .hidden h => h
   | .word n w => Merkle.wordCmr n w | .jet j => jr.cmr j
 
-/-- Whether a skeleton has no `witness` or `hidden` nodes, so any agreeing term's
-successful outcome is fixed by the input and environment (`wp_of_eval`). -/
+/-- A deterministic skeleton contains neither `witness` nor `hidden` nodes, so any agreeing term's successful outcome is fixed by the input and environment (`wp_of_eval`). -/
 def Skel.isDet : Skel J → Bool
   | .iden | .unit | .fail _ _ | .word _ _ | .jet _ => true
   | .injl t | .injr t | .take t | .drop t => t.isDet
   | .comp s t | .case s t | .pair s t => s.isDet && t.isDet
   | .witness | .hidden _ => false
 
-/-- Structural agreement between an erased skeleton `k` and a typed term `t`:
-combinators match node-for-node, `case` matches an assertion whose pruned branch
-shares its commitment, and `hidden h` matches any subtree with commitment `h`. -/
+/-- Structural agreement between an erased skeleton `k` and a typed term `t`.
+Combinators match node-for-node, `case` matches an assertion whose pruned branch shares its commitment, and `hidden h` matches any subtree with commitment `h`. -/
 inductive Agree (jr : Merkle.JetRoot J) : Skel J → {A B : Ty} → Term J A B → Prop where
   | iden {A} : Agree jr .iden (.iden (A := A))
   | comp {A B C l r} {s : Term J A B} {t : Term J B C} :
@@ -74,8 +72,7 @@ structure JetCall (J : Ty → Ty → Type) where
 
 variable {Env : Type}
 
-/-- Successful jet invocations accumulated along an evaluation of `t` on `x`
-in reverse execution order, including successful prefixes of failed runs. -/
+/-- Collect successful jet invocations along an evaluation of `t` on `x` in reverse execution order, including successful prefixes of failed runs. -/
 def evalTrace (js : JetSem J Env) (env : Env) :
     {A B : Ty} → Term J A B → A.Sem → List (JetCall J) → List (JetCall J)
   | _, _, .iden, _, tr => tr
@@ -106,9 +103,8 @@ def evalTrace (js : JetSem J Env) (env : Env) :
   | _, _, .jet j, x, tr =>
     match js.sem j env x with | some y => ⟨j, x, y⟩ :: tr | none => tr
 
-/-- All successful outcomes must satisfy the postcondition over the final
-erased value and executed jet trace. An unknown subtree must be unreachable,
-while failure has no successful outcome. -/
+/-- Every successful outcome must satisfy the postcondition over the final erased value and executed jet trace.
+An unknown subtree must be unreachable, while failure has no successful outcome. -/
 def wp (js : JetSem J Env) (env : Env) :
     Skel J → (UVal → List (JetCall J) → Prop) → UVal → List (JetCall J) → Prop
   | .iden => id
@@ -173,7 +169,7 @@ private theorem Transfer.trans {d₁ d₂ : Bool} {P Q R : Prop}
 
 private theorem Transfer.weaken {d₁ d₂ : Bool} {P Q : Prop}
     (h : d₂ = true → d₁ = true) (t : Transfer d₁ P Q) : Transfer d₂ P Q :=
-  ⟨t.1, fun hd => t.2 (h hd)⟩
+  ⟨t.1, t.2 ∘ h⟩
 
 variable {x : A.Sem} {y : B.Sem} {tr : List (JetCall J)} {Q : UVal → List (JetCall J) → Prop}
 
@@ -220,7 +216,7 @@ theorem wp_of_eval (hd : k.isDet = true) (ha : Agree js.toJetRoot k t)
     wp js env k Q (toU x) tr :=
   (wp_bridge ha he).2 hd hq
 
--- Lean generates equation lemmas on first use. Request them here so they stay in this module.
+-- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
   let _ := @Skel.cmr.eq_1; let _ := @Skel.cmr.eq_def
   let _ := @Skel.isDet.eq_1; let _ := @Skel.isDet.eq_def

@@ -4,8 +4,7 @@ open Simplicity Simplicity2Lean CoreJet
 
 namespace Examples.Common
 
-/-- SimplicityHL's `checksig(pk, sig)` skeleton pattern: hashes the transaction
-with `sig_all_hash` and runs `bip_0340_verify` on `(pk, msg, sig)`. -/
+/-- SimplicityHL's `checksig(pk, sig)` skeleton pattern hashes the transaction with `sig_all_hash` and runs `bip_0340_verify` on `(pk, msg, sig)`. -/
 def checksigSkel : Skel ElementsJet :=
   .comp (.pair (.comp .unit (.jet .sigAllHash)) .iden)
     (.comp (.pair (.comp (.pair (.pair (.drop (.take .iden)) (.take .iden)) (.drop (.drop .iden)))
@@ -101,12 +100,13 @@ def sampleRun (cmr spent : Hash256) (value change : BitVec 64) (fee : Option (Bi
 
 theorem sampleRun_wf (cmr spent : Hash256) (value change : BitVec 64) (fee : Option (BitVec 64)) :
     (sampleRun cmr spent value change fee).WF :=
-  { inputs := fun _ hi => by cases hi with | head => exact ⟨_, _, _, _, _, rfl⟩ | tail _ h => cases h
+  { inputs := fun _ hi => ⟨_, _, _, _, _, List.mem_singleton.mp hi⟩
     outputs := fun _ ho => by
       cases ho with
       | head => exact ⟨_, _, _, _, _, _, rfl⟩
-      | tail _ ho => cases fee with | none => cases ho | some _ =>
-        cases ho with | head => exact ⟨_, _, _, _, _, _, rfl⟩ | tail _ h => cases h
+      | tail _ ho => cases fee with
+        | none => cases ho
+        | some _ => exact ⟨_, _, _, _, _, _, List.mem_singleton.mp ho⟩
     counts := ⟨(by decide : 1 < 2 ^ 32),
       match fee with | none => (by decide : 1 < 2 ^ 32) | some _ => (by decide : 2 < 2 ^ 32)⟩
     hashes := rfl, current := Nat.zero_lt_one, path := Nat.zero_le _, computed := rfl }

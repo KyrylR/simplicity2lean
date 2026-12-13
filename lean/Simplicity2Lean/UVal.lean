@@ -39,7 +39,7 @@ theorem jet_wp_unit {B : Ty} {f : Ty.unit.Sem → Option B.Sem} {b : B.Sem}
     ∀ a' b', toU (A := .unit) a' = .unit → f a' = some b' → Q a' b' :=
   jet_wp_val (A := .unit) he hq
 
--- Lean generates equation lemmas on first use. Request them here so they stay in this module.
+-- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
   let _ := @toU.eq_1; let _ := @toU.eq_def
   let _ := @toU_word.eq_1; let _ := @toU_word.eq_def

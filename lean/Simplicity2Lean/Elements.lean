@@ -8,8 +8,8 @@ namespace Simplicity2Lean
 abbrev ElementsEnv := Simplicity.Elements.Run
 def ElementsEnv.scriptCmr (env : ElementsEnv) : Hash256 := env.tap.scriptCmr
 
-/-- The conditions on the spec view of a prepared Elements run. The raw
-buffers and fee table are implementation details erased by the view.
+/-- Conditions on the spec view of a prepared Elements run.
+Raw buffers and the fee table are implementation details erased by the view.
 Both explicit and confidential amounts are admitted by preparation. -/
 structure ElementsEnv.WF (env : ElementsEnv) : Prop where
   inputs : ∀ i ∈ env.cache.tx.inputs, ∃ b p a v r, i = Elements.prepareInput b p a v r
@@ -20,8 +20,8 @@ structure ElementsEnv.WF (env : ElementsEnv) : Prop where
   path : env.tap.path.length ≤ 128
   computed : env = Elements.run env.cache env.tap env.genesis env.ix
 
--- Enumerate the two upstream tables once. The membership proof links
--- each row to the dependent entry used by the Elements semantics.
+-- Enumerate both upstream tables once.
+-- The membership proof links each row to the dependent entry used by the Elements semantics.
 private def roots : List Hash256 :=
   ElementsJet.inherited.map (fun row => .ofBitVec row.2) ++
   ElementsJet.extensions.map (fun row => .ofBitVec row.root)
@@ -41,8 +41,8 @@ private theorem root_mem (i : Fin ElementsJet.count) : (root i, i.val) ∈ roots
     rw [List.getElem?_append_right (n ▸ Nat.le_of_not_lt h), n, List.getElem?_map,
       List.getElem?_eq_getElem]; rfl
 
--- The first word modulo 13350 separates these 471 roots. Pack the inverse
--- into nine-bit slots. Only the checked left inverse below matters for soundness.
+-- The first word modulo 13350 separates these 471 roots into nine-bit slots.
+-- Only the kernel-checked left inverse below matters for soundness.
 private def offset (h : Hash256) : Nat := h.w0.toNat % 13350 * 9
 
 private def rootTable : Nat :=
@@ -79,8 +79,8 @@ def SignedBy (pk : Nat) (env : ElementsEnv) (tr : ElementsTrace) : Prop :=
     Secp.bip0340Verify pk env.sigAllHash.toBitVec.toNat (SecpJet.read r) (SecpJet.read s) = true
 
 theorem SignedBy.mono {pk : Nat} {env : ElementsEnv} {tr₁ tr₂ : ElementsTrace}
-    (sub : tr₁ ⊆ tr₂) : SignedBy pk env tr₁ → SignedBy pk env tr₂ := by
-  rintro ⟨r, s, hm, hv⟩; exact ⟨r, s, sub hm, hv⟩
+    (sub : tr₁ ⊆ tr₂) : SignedBy pk env tr₁ → SignedBy pk env tr₂ :=
+  fun ⟨r, s, hm, hv⟩ => ⟨r, s, sub hm, hv⟩
 
 abbrev ElementsCertified (H : Hash256) (k : Skel ElementsJet)
     (P : ElementsEnv → ElementsTrace → Prop) : Prop :=
@@ -110,7 +110,7 @@ theorem elements_certified_of_wp (h : k.cmr ElementsJet.jetRoot = H)
 theorem elements_certified_sound (hc : ElementsCertified H k P) : ElementsSound H k P :=
   fun env t wf hs h he => (certified_sound elementsJet_injective hc env t h he).imp_left (· wf hs)
 
--- Lean generates equation lemmas on first use. Request them here so they stay in this module.
+-- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
   let _ := @ElementsEnv.eq_1; let _ := @ElementsEnv.eq_def
   let _ := @ElementsEnv.scriptCmr.eq_1; let _ := @ElementsEnv.scriptCmr.eq_def

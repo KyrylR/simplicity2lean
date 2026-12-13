@@ -4,8 +4,8 @@ open Simplicity
 
 namespace Simplicity2Lean
 
-/-- One step of the commitment computation. Only the left child of a
-disconnect is committed, and assertions use the same head as case. -/
+/-- One step of the commitment computation.
+Only the left child of a disconnect is committed, and assertions use the same head as `case`. -/
 inductive CmrHead (Jet : Type) where
   | iden | unit | witness
   | injl (h : Hash256) | injr (h : Hash256) | take (h : Hash256) | drop (h : Hash256)
@@ -26,8 +26,7 @@ def CmrHead.hash (jr : Merkle.JetRoot J) : CmrHead (Σ A B, J A B) → Hash256
   | .pair l r => Merkle.cmrPair l r | .fail h₁ h₂ => Merkle.cmrFail h₁ h₂
   | .word n w => Merkle.wordCmr n w | .jet ⟨_, _, j⟩ => jr.cmr j
 
-/-- Leaves distinguished by `JetInjective` for jets and by computation
-for the fixed `iden`, `unit`, and `witness` commitments. -/
+/-- Leaves distinguished by `JetInjective` for jets and by computation for the fixed `iden`, `unit`, and `witness` commitments. -/
 def CmrHead.isJetOrConstLeaf {Jet : Type} : CmrHead Jet → Bool
   | .iden | .unit | .witness | .jet _ => true
   | _ => false
@@ -65,8 +64,8 @@ def HeadCollision (jr : Merkle.JetRoot J) (h₁ h₂ : CmrHead (Σ A B, J A B)) 
   h₁ ≠ h₂ ∧ h₁.hash jr = h₂.hash jr ∧
     ¬ (h₁.isJetOrConstLeaf = true ∧ h₂.isJetOrConstLeaf = true)
 
-/-- A path to unequal heads with the same hash. At a binary node the
-sibling commitment must also match, even if the sibling was pruned. -/
+/-- A path to unequal heads with the same hash.
+At a binary node the sibling commitment must also match, even if the sibling was pruned. -/
 inductive Collision (jr : Merkle.JetRoot J) : Skel J → {A B : Ty} → Term J A B → Prop where
   | here {A B k} {t : Term J A B} {h} :
       k.head jr = some h → HeadCollision jr h (head jr t) → Collision jr k t
@@ -118,10 +117,12 @@ private theorem compare_head (hi : JetInjective jr) (e : k.cmr jr = Merkle.cmr j
   | none => cases k <;> first | exact .inl (.hidden e.symm) | cases hk
   | some a =>
     letI : DecidableEq (Σ A B, J A B) := fun ⟨_, _, j₁⟩ ⟨_, _, j₂⟩ =>
-      if h : jr.cmr j₁ = jr.cmr j₂ then isTrue (hi.inj j₁ j₂ h)
-      else isFalse fun eq => by cases eq; exact h rfl
-    if h : a = head jr t then exact same (h ▸ hk)
-    else
+      match decEq (jr.cmr j₁) (jr.cmr j₂) with
+      | isTrue h => isTrue (hi.inj j₁ j₂ h)
+      | isFalse h => isFalse fun eq => by cases eq; exact h rfl
+    cases decEq a (head jr t) with
+    | isTrue h => exact same (h ▸ hk)
+    | isFalse h =>
       have ha : a.hash jr = k.cmr jr := by cases k <;> cases hk <;> rfl
       have ht : (head jr t).hash jr = Merkle.cmr jr t := by cases t <;> rfl
       have eq := ha.trans (e.trans ht.symm)
@@ -158,8 +159,7 @@ theorem agree_or_collision (hi : JetInjective jr) (e : k.cmr jr = Merkle.cmr jr 
     obtain ⟨h₁, h₂⟩ := CmrHead.case.inj (Option.some.inj h)
     exact (ih h₂).imp (.case_assertr h₁) (.assertr h₁)
 
-/-- A skeleton `k` certifies `P` at commitment `H` when `k` commits to `H` and
-every agreeing successful evaluation satisfies `P` on its executed jet trace. -/
+/-- A skeleton `k` certifies `P` at commitment `H` when `k` commits to `H` and every agreeing successful evaluation satisfies `P` on its executed jet trace. -/
 def Certified {Env : Type} (js : JetSem J Env) (H : Hash256) (k : Skel J)
     (P : Env → List (JetCall J) → Prop) : Prop :=
   k.cmr js.toJetRoot = H ∧
@@ -173,7 +173,7 @@ theorem certified_sound {Env : Type} {js : JetSem J Env} {H : Hash256}
     P env (evalTrace js env t () []) ∨ Collision js.toJetRoot k t :=
   (agree_or_collision hi (hc.1.trans h.symm)).imp_left fun ha => hc.2 env t ha he
 
--- Lean generates equation lemmas on first use. Request them here so they stay in this module.
+-- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
   let _ := @instDecidableEqCmrHead.eq_1; let _ := @instDecidableEqCmrHead.eq_def
   let _ := @instDecidableEqCmrHead.decEq.eq_1; let _ := @instDecidableEqCmrHead.decEq.eq_def

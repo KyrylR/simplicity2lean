@@ -6,18 +6,14 @@ open Simplicity Simplicity2Lean Examples.Common CoreJet
 
 namespace Examples.HashLoop
 
-/-! ### Compositional `for_while` specification
-
-The extracted `HashLoop` skeleton contains no `.witness` or `.hidden` nodes.
-Describing each `for_while` layer by the byte batch and stop flag it produces proves
-both `live` and (via `wp_of_eval`) `certified` without arithmetic indexing. -/
+/-! The extracted `HashLoop` skeleton contains no `.witness` or `.hidden` nodes.
+Describing each `for_while` layer by the byte batch and stop flag it produces proves both `live` and (via `wp_of_eval`) `certified` without arithmetic indexing. -/
 
 private abbrev ETerm := Term ElementsJet
 private abbrev ev := Simplicity.eval ElementsJet.jetSem
 private abbrev trOf := evalTrace ElementsJet.jetSem
 
-/-- Bytes accumulated by a `for_while` slice together with a stop flag (`true` once
-the body hits `0xff#8`, finalizes, and short-circuits remaining iterations). -/
+/-- Bytes accumulated by a `for_while` slice together with a stop flag (`true` once the body hits `0xff#8`, finalizes, and short-circuits remaining iterations). -/
 private abbrev Batch := Ctx8.Bytes × Bool
 private def join (l r : Batch) : Batch := cond l.2 l (l.1 ++ r.1, r.2)
 private def enumerate : (d : Nat) → {C : Ty} →
@@ -139,13 +135,13 @@ private theorem eval_shape {S X env s x} {init : ETerm .unit S} {loop : ETerm (.
 
 private theorem eval_prog (env : ElementsEnv) :
     ev env (prog ⟨⟩) () = some () ∧ Policy env (trOf env (prog ⟨⟩) () []) := by
-  have hlen : allBytes.length < 2 ^ 61 :=
-    ((List.length_map _).trans List.length_range).symm ▸ (by decide : 256 < 2 ^ 61)
+  have hlen : allBytes.length < 2 ^ 61 := by decide +kernel
   let s := allBytes.foldl Ctx8State.push ctx8Init
   have hadd : ctx8Add ctx8Init allBytes = some s := if_pos (by simpa [ctx8Init] using hlen)
   have hfin : ctx8Finalize s = expectedHash :=
     Option.some.inj (by simpa [hadd, hash_all] using ctx8Finalize_hashBytes allBytes hlen)
-  let init : ETerm .unit ctx8Ty := .jet (.core .sha256Ctx8Init); let exp := ofHash256 expectedHash
+  let init : ETerm .unit ctx8Ty := .jet (.core .sha256Ctx8Init)
+  let exp := ofHash256 expectedHash
   have ⟨_, hev, hf⟩ := ev_forWhile ev_body env () ctx8Init s (trOf env init () [])
     ⟨rfl, by decide⟩ (by rw [order]; exact hadd)
   rw [order, hfin] at hev hf; dsimp only [cond] at hev hf
