@@ -110,11 +110,15 @@ theorem elements_certified_of_wp (h : k.cmr ElementsJet.jetRoot = H)
 theorem elements_certified_sound (hc : ElementsCertified H k P) : ElementsSound H k P :=
   fun env t wf hs h he => (certified_sound elementsJet_injective hc env t h he).imp_left (· wf hs)
 
+-- Lean generates equation lemmas on first use. Request them here so they stay in this module.
 private theorem eqns_owned : True :=
-  let _ := @ElementsEnv.eq_1; let _ := @ElementsEnv.scriptCmr.eq_1
-  let _ := @ElementsTrace.eq_1; let _ := @SignedBy.eq_1
-  let _ := @ElementsCertified.eq_1; let _ := @ElementsSound.eq_1
-  let _ := @ElementsLive.eq_1
+  let _ := @ElementsEnv.eq_1; let _ := @ElementsEnv.eq_def
+  let _ := @ElementsEnv.scriptCmr.eq_1; let _ := @ElementsEnv.scriptCmr.eq_def
+  let _ := @ElementsTrace.eq_1; let _ := @ElementsTrace.eq_def
+  let _ := @SignedBy.eq_1; let _ := @SignedBy.eq_def
+  let _ := @ElementsCertified.eq_1; let _ := @ElementsCertified.eq_def
+  let _ := @ElementsSound.eq_1; let _ := @ElementsSound.eq_def
+  let _ := @ElementsLive.eq_1; let _ := @ElementsLive.eq_def
   trivial
 
 end Simplicity2Lean

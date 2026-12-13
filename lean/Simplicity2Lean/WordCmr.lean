@@ -90,6 +90,11 @@ private theorem wordTmr_eq : (n : Nat) → Merkle.typeRoot (.word n) = wordTmr n
 
 theorem wordCmr_eq_fast (n : Nat) (w : BitVec (2 ^ n)) :
     Merkle.wordCmr n w = fastWordCmr n w := by
-  simp only [Merkle.wordCmr, Merkle.typeRoot, fastWordCmr, fastScribe_eq, wordTmr_eq]
+  rw [Merkle.wordCmr, fastWordCmr, fastScribe_eq, wordTmr_eq]; rfl
+
+-- Lean generates equation lemmas on first use. Request them here so they stay in this module.
+private theorem eqns_owned : True :=
+  let _ := @fastWordCmr.eq_1; let _ := @fastWordCmr.eq_def
+  trivial
 
 end Simplicity2Lean

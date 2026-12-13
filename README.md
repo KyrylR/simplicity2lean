@@ -16,9 +16,11 @@ printf '%s\n' '1JtLzfMz987l3WKtAxSudDhYOBTf5tlucUbKz5QK2LfAvMAjgMAqcUbGAgA=' \
   | simplicity2lean extract - --module Demo --out-dir Demo
 ```
 
-This writes `Demo/Skel.lean` and `Demo/Live.lean`. Inside a checkout of this repo, place
-contracts under `Examples.*` (`--module Examples.MyContract --out-dir lean/Examples/MyContract`)
-so Lake and `just verify` discover them.
+This writes `Demo/Skel.lean` and `Demo/Live.lean`. Inside a checkout of this repo, use
+`cargo run --locked -- extract` to match the checked-in proofs: generate under
+`lean/Examples/MyContract` with `--module Examples.MyContract`, add `Policy.lean` and
+`Spec.lean`, import `Examples.MyContract.Spec` from `lean/Examples.lean` for the default
+build, and verify explicitly with `just verify`.
 
 ## Verify the examples
 
@@ -36,8 +38,9 @@ just verify Examples.LastWill.certified \
 
 Four verified SimplicityHL contracts (`p2pk`, `p2ms`, `last_will`, `hash_loop`) live in
 [`examples/`](examples/README.md) with full CMRs, DAG node counts, and regeneration steps.
-In `last_will`, `hot_key_fee_drain_live` proves a concrete witness where the hot key
-satisfies the refresh covenant while draining the entire 1 L-BTC balance into the fee.
+In `last_will`, `hot_key_fee_drain_live` proves a successful hot-key execution in the
+formal Elements model where the refresh covenant passes while assigning the full 1 L-BTC
+balance to fees.
 
 ## How it works
 
@@ -94,7 +97,8 @@ assumes well-formed binaries. To audit untrusted proofs:
 `scripts/lean-audit.sh` then enforces three layers:
 
 - **Source integrity & hygiene:** computes the `simplicity-spec` tree digest directly from
-  disk (no `git` on the checkout), cleanly rebuilds `SimplicityCore.Spec`,
+  disk and uses a local Lake path override for an existing checkout (initial dependency
+  acquisition still uses ordinary Lake and Git), cleanly rebuilds `SimplicityCore.Spec`,
   `Simplicity2Lean`, and (in `verify` mode) `<Contract>.Policy` with Lake's artifact cache
   disabled, and rejects symlinks, non-canonical paths, unexpected
   `.olean.server`/`.olean.private`/`.ir` files, module-system flags, and untrusted
@@ -105,8 +109,9 @@ assumes well-formed binaries. To audit untrusted proofs:
   monomorphic, binds `ElementsCertified` to the canonical CMR definition matching
   `<cmr-hex>`, and uses a `<Contract>.Policy` importing only trusted modules.
 - **Canonical replay:** rebuilds untrusted ASTs and primitives from scratch, replays every
-  untrusted declaration through the C++ Lean kernel with exact `Expr.equal` comparison, and
-  replays every non-`Init` module in `leanchecker`.
+  non-partial untrusted declaration through the C++ Lean kernel with exact `Expr.equal`
+  comparison (validating permitted `_unsafe_rec` helpers separately), and replays every
+  non-`Init` module in `leanchecker`.
 
 ## License
 

@@ -34,6 +34,7 @@ fn run() -> Result<()> {
     match args.as_slice() {
         [] => println!("{USAGE}"),
         [f] if f == "--help" || f == "-h" => println!("{USAGE}"),
+        [sub, f] if sub == "extract" && (f == "--help" || f == "-h") => println!("{USAGE}"),
         [f] if f == "--version" || f == "-V" => {
             println!("simplicity2lean {}", env!("CARGO_PKG_VERSION"));
         }
@@ -57,6 +58,11 @@ fn run() -> Result<()> {
 
 // Stage both files and roll back Skel.lean if committing Live.lean fails so the pair stays matched.
 fn write_outputs(dir: &Path, skel: &str, live: &str) -> Result<()> {
+    enum Undo {
+        None,
+        RestoreSkel,
+        RemoveSkel,
+    }
     fs::create_dir_all(dir)?;
     let (s_out, l_out) = (dir.join("Skel.lean"), dir.join("Live.lean"));
     if s_out.is_dir() {
@@ -64,27 +70,37 @@ fn write_outputs(dir: &Path, skel: &str, live: &str) -> Result<()> {
     }
     let (s_tmp, l_tmp) = (dir.join(".Skel.lean.tmp"), dir.join(".Live.lean.tmp"));
     let s_bak = dir.join(".Skel.lean.bak");
-    let rollback = |e: io::Error, backed_up, placed| -> Box<dyn std::error::Error> {
+    let rollback = |e: io::Error, undo: Undo| -> Box<dyn std::error::Error> {
         let _ = fs::remove_file(&s_tmp);
         let _ = fs::remove_file(&l_tmp);
-        let restore = match (backed_up, placed) {
-            (true, _) => fs::rename(&s_bak, &s_out),
-            (false, true) => fs::remove_file(&s_out),
-            (false, false) => Ok(()),
+        let restore = match undo {
+            Undo::None => Ok(()),
+            Undo::RestoreSkel => fs::rename(&s_bak, &s_out),
+            Undo::RemoveSkel => fs::remove_file(&s_out),
         };
         match restore {
             Ok(()) => e.into(),
             Err(re) => format!("{e} (rollback failed: {re})").into(),
         }
     };
-    fs::write(&s_tmp, skel).map_err(|e| rollback(e, false, false))?;
-    fs::write(&l_tmp, live).map_err(|e| rollback(e, false, false))?;
+    fs::write(&s_tmp, skel).map_err(|e| rollback(e, Undo::None))?;
+    fs::write(&l_tmp, live).map_err(|e| rollback(e, Undo::None))?;
     let backed_up = s_out.symlink_metadata().is_ok();
     if backed_up {
-        fs::rename(&s_out, &s_bak).map_err(|e| rollback(e, false, false))?;
+        fs::rename(&s_out, &s_bak).map_err(|e| rollback(e, Undo::None))?;
     }
-    fs::rename(&s_tmp, &s_out).map_err(|e| rollback(e, backed_up, false))?;
-    fs::rename(&l_tmp, &l_out).map_err(|e| rollback(e, backed_up, true))?;
+    let undo_before_live = if backed_up {
+        Undo::RestoreSkel
+    } else {
+        Undo::None
+    };
+    let undo_after_skel = if backed_up {
+        Undo::RestoreSkel
+    } else {
+        Undo::RemoveSkel
+    };
+    fs::rename(&s_tmp, &s_out).map_err(|e| rollback(e, undo_before_live))?;
+    fs::rename(&l_tmp, &l_out).map_err(|e| rollback(e, undo_after_skel))?;
     if backed_up {
         let _ = fs::remove_file(&s_bak);
     }
@@ -100,14 +116,14 @@ fn decode(data: &str) -> Result<Arc<CommitNode>> {
                 if found.is_some() {
                     return Err(format!("multiple {hdr} blocks").into());
                 }
-                found = Some(lines.peek().copied().filter(|s| !s.is_empty()));
+                let payload = lines
+                    .peek()
+                    .copied()
+                    .filter(|s| !s.is_empty() && !s.ends_with(':'));
+                found = Some(payload.ok_or_else(|| format!("missing payload after {hdr}"))?);
             }
         }
-        match found {
-            None => Ok(None),
-            Some(Some(s)) => Ok(Some(s)),
-            Some(None) => Err(format!("missing payload after {hdr}").into()),
-        }
+        Ok(found)
     };
     let (prog, cmr) = (section("Program:")?, section("CMR:")?);
     let b64 = match (prog, cmr) {
@@ -219,12 +235,14 @@ impl Doc {
         }
     }
 
+    // Render within MAX_COL: `tail_width` reserves trailing chars on the final line,
+    // `par` parenthesizes compound docs, and `chain` keeps right-nested `.comp` pipelines aligned.
     fn render(
         &self,
         out: &mut String,
         ind: usize,
         col: usize,
-        tr: usize,
+        tail_width: usize,
         par: bool,
         chain: bool,
     ) -> usize {
@@ -237,32 +255,42 @@ impl Doc {
                 w
             }
         };
+        let atom_w = |s: &str| s.len() + usize::from(s.contains(' ')) * 2;
         let flat = self.flat();
         let wrap = par && flat.contains(' ');
-        let (mut col, tr) = if wrap { (col + 1, tr + 1) } else { (col, tr) };
+        let (mut col, tail_width) = if wrap {
+            (col + 1, tail_width + 1)
+        } else {
+            (col, tail_width)
+        };
         if wrap {
             out.push('(');
         }
-        if col + flat.len() + tr <= MAX_COL || matches!(self, Self::Atom(_)) {
-            out.push_str(flat);
-            col += flat.len();
-        } else if let Self::App(head, l, r, _) = self {
-            out.push_str(head);
-            col += head.len();
-            let l_tr = if r.is_none() { tr } else { 0 };
-            let first = match l.as_ref() {
-                Self::Atom(s) => s.len() + usize::from(s.contains(' ')) * 2 + l_tr,
-                Self::App(h, ..) => h.len() + 1,
-            };
-            col = sep(out, col, ind + 2, col + 1 + first <= MAX_COL);
-            col = l.render(out, ind + 2, col, l_tr, true, false);
-            if let Some(r) = r {
-                let is_comp = head.starts_with(".comp");
-                let step = if is_comp && chain { ind } else { ind + 2 };
-                let pack = matches!(r.as_ref(), Self::Atom(s)
-                    if s.len() <= 10 && col + 1 + s.len() + usize::from(s.contains(' ')) * 2 + tr <= MAX_COL);
-                col = sep(out, col, step, pack);
-                col = r.render(out, step, col, tr, true, is_comp);
+        match self {
+            Self::App(head, l, r, _) if col + flat.len() + tail_width > MAX_COL => {
+                out.push_str(head);
+                col += head.len();
+                let left_tail_width = if r.is_none() { tail_width } else { 0 };
+                let first = match l.as_ref() {
+                    Self::Atom(s) => atom_w(s) + left_tail_width,
+                    Self::App(h, ..) => h.len() + 1,
+                };
+                col = sep(out, col, ind + 2, col + 1 + first <= MAX_COL);
+                col = l.render(out, ind + 2, col, left_tail_width, true, false);
+                if let Some(r) = r {
+                    let is_comp = head.starts_with(".comp");
+                    let step = if is_comp && chain { ind } else { ind + 2 };
+                    let pack = matches!(
+                        r.as_ref(),
+                        Self::Atom(s) if s.len() <= 10 && col + 1 + atom_w(s) + tail_width <= MAX_COL
+                    );
+                    col = sep(out, col, step, pack);
+                    col = r.render(out, step, col, tail_width, true, is_comp);
+                }
+            }
+            _ => {
+                out.push_str(flat);
+                col += flat.len();
             }
         }
         if wrap {
@@ -298,8 +326,11 @@ fn validate_module(module: &str) -> Result<String> {
         module.split('.').next(),
         Some("Init" | "Std" | "Lean" | "Lake" | "SimplicityCore" | "Simplicity2Lean")
     );
-    if !ok || reserved {
-        return Err("invalid Lean module name".into());
+    if !ok {
+        return Err(format!("invalid Lean module name: {module}").into());
+    }
+    if reserved {
+        return Err(format!("reserved Lean module prefix: {module}").into());
     }
     Ok(if module.contains('.') {
         module.to_owned()
@@ -345,6 +376,18 @@ impl Kind {
         match self {
             Self::Leaf(s) => Doc::atom(*s),
             Self::Witness(idx) => Doc::atom(wit(*idx)),
+            Self::Word(n, lit) if *n >= 9 => {
+                fn chunk_word(hex: &str) -> Rc<Doc> {
+                    if hex.len() <= 64 {
+                        Doc::atom(format!("0x{hex}#256"))
+                    } else {
+                        let (hi, lo) = hex.split_at(hex.len() / 2);
+                        Doc::app("BitVec.append", chunk_word(hi), Some(chunk_word(lo)))
+                    }
+                }
+                let hex = lit.strip_prefix("0x").unwrap_or(lit);
+                Doc::app(format!(".word {n}"), chunk_word(hex), None)
+            }
             Self::Word(n, lit) => Doc::atom(format!(".word {n} {lit}")),
             Self::Jet(j) => Doc::atom(format!(".jet {}", paren(j))),
             Self::Unary(op, c) => Doc::app(*op, arg(*c), None),
@@ -387,15 +430,13 @@ fn build_dag(root: &CommitNode) -> Result<(Vec<Node<'_>>, String)> {
             AssertL(_, h) | AssertR(h, _) if *h != zero_fail => {
                 return Err(format!("opaque hidden CMR {h}").into());
             }
-            AssertL(..) | AssertR(..) => {
+            AssertL(..) => {
                 (hidden, fails) = (hidden + 1, fails + 1);
-                let c = Some(item.left_index.unwrap());
-                let (l, r) = if matches!(raw.inner(), AssertL(..)) {
-                    (c, None)
-                } else {
-                    (None, c)
-                };
-                Kind::Binary(".case", l, r)
+                Kind::Binary(".case", Some(item.left_index.unwrap()), None)
+            }
+            AssertR(..) => {
+                (hidden, fails) = (hidden + 1, fails + 1);
+                Kind::Binary(".case", None, Some(item.left_index.unwrap()))
             }
             Fail(e) if *e != FailEntropy::ZERO => return Err("non-zero fail entropy".into()),
             Fail(_) => {
@@ -494,12 +535,12 @@ fn emit_skel(nodes: &[Node<'_>], ns: &str) -> (String, Vec<Rc<Doc>>) {
         for c in node.kind.kids() {
             deps.extend(&get(c).deps);
         }
-        let rhs = format!(".ofBitVec 0x{}#256", node.raw.cmr());
         if i != root && ((uses[i] >= 2 && size >= 8) || size >= 24) {
             let (k, name) = (next_s, format!("s{next_s}"));
             next_s += 1;
             expr.def(&mut out, &format!("def {name} : Skel ElementsJet :="));
             let head = format!("private theorem cmr_{name} : {name}.cmr ElementsJet.jetRoot =");
+            let rhs = format!(".ofBitVec 0x{}#256", node.raw.cmr());
             let base: &[&str] = if matches!(node.kind, Kind::Word(..)) {
                 &[&name, "Skel.cmr", "wordCmr_eq_fast"]
             } else {
@@ -509,7 +550,14 @@ fn emit_skel(nodes: &[Node<'_>], ns: &str) -> (String, Vec<Rc<Doc>>) {
             (size, expr, deps) = (1, Doc::atom(name), BTreeSet::from([CmrDep::Skel(k)]));
         } else if let Kind::Word(w, ref lit) = node.kind {
             let head = format!("private theorem cmr_w{next_w} : Merkle.wordCmr {w} {lit} =");
-            write_cmr(&mut proofs, &head, &rhs, &["wordCmr_eq_fast"], &deps);
+            let rhs = format!(".ofBitVec 0x{}#256", node.raw.cmr());
+            write_cmr(
+                &mut proofs,
+                &head,
+                &rhs,
+                &["wordCmr_eq_fast"],
+                &BTreeSet::new(),
+            );
             deps.insert(CmrDep::Word(next_w));
             next_w += 1;
         }
@@ -541,6 +589,7 @@ struct TyTable {
     uses: HashMap<Tmr, usize>,
     order: Vec<Final>,
     names: HashMap<Tmr, String>,
+    comp_mids: std::collections::HashSet<Tmr>,
 }
 
 impl TyTable {
@@ -562,7 +611,9 @@ impl TyTable {
 
     fn emit_abbrevs(&mut self, out: &mut String) {
         for t in std::mem::take(&mut self.order) {
-            if self.uses[&t.tmr()] >= 2 {
+            let oversized_mid =
+                self.comp_mids.contains(&t.tmr()) && self.doc(&t).flat().len() + 24 > MAX_COL;
+            if self.uses[&t.tmr()] >= 2 || oversized_mid {
                 let name = format!("a{}", self.names.len());
                 self.doc(&t)
                     .def(out, &format!("private abbrev {name} : Ty :="));
@@ -607,9 +658,10 @@ fn write_agree(
         .map(|&(k, w)| format!("| exact agree_t{k}{}", if w { " w" } else { "" }))
         .collect();
     cs.push("| constructor".into());
-    let len = 14 + cs.iter().map(|c| c.len() + 1).sum::<usize>();
+    let prefix = "  repeat first";
+    let len = prefix.len() + cs.iter().map(|c| c.len() + 1).sum::<usize>();
     let sep = if len <= MAX_COL { " " } else { "\n    " };
-    let _ = writeln!(out, "  repeat first{sep}{}", cs.join(sep));
+    let _ = writeln!(out, "{prefix}{sep}{}", cs.join(sep));
 }
 
 struct LivePlan<'a> {
@@ -658,6 +710,7 @@ fn plan_live<'a>(nodes: &'a [Node<'a>]) -> (Vec<LivePlan<'a>>, TyTable) {
             };
         let arrow = node.raw.arrow();
         if let Some(mid) = middle {
+            tys.comp_mids.insert(mid.tmr());
             tys.visit(mid);
         }
         if cut {
@@ -679,13 +732,20 @@ fn plan_live<'a>(nodes: &'a [Node<'a>]) -> (Vec<LivePlan<'a>>, TyTable) {
 
 fn emit_witness(out: &mut String, nodes: &[Node<'_>], tys: &TyTable) {
     out.push_str("structure Witness where\n");
+    let suffix = " : Ty).Sem";
     for node in nodes {
         if let Kind::Witness(idx) = node.kind {
             let prefix = format!("  w{idx} : (");
             out.push_str(&prefix);
-            tys.doc(&node.raw.arrow().target)
-                .render(out, 4, prefix.len(), 10, false, false);
-            out.push_str(" : Ty).Sem\n");
+            tys.doc(&node.raw.arrow().target).render(
+                out,
+                4,
+                prefix.len(),
+                suffix.len(),
+                false,
+                false,
+            );
+            let _ = writeln!(out, "{suffix}");
         }
     }
     out.push('\n');
@@ -701,14 +761,13 @@ fn emit_live(nodes: &[Node<'_>], skel_refs: &[Rc<Doc>], module: &str, ns: &str) 
     let (mut rendered, mut next_id) =
         (Vec::<(Rc<Doc>, BTreeSet<_>)>::with_capacity(nodes.len()), 0);
     for (i, (node, p)) in nodes.iter().zip(&plan).enumerate() {
-        let comp = match p.middle {
-            Some(mid) => format!(".comp (B := {})", tys.doc(mid).flat()),
-            None => ".comp".into(),
-        };
+        let comp = p
+            .middle
+            .map(|mid| format!(".comp (B := {})", tys.doc(mid).flat()));
         let mut expr = node.kind.doc(
             |c| Rc::clone(&rendered[c].0),
             |idx| format!(".witness w.w{idx}"),
-            &comp,
+            comp.as_deref().unwrap_or(".comp"),
         );
         let mut deps = BTreeSet::new();
         for c in node.kind.kids() {
@@ -726,8 +785,7 @@ fn emit_live(nodes: &[Node<'_>], skel_refs: &[Rc<Doc>], module: &str, ns: &str) 
             };
             let mut hdr = String::new();
             sig.write_line(&mut hdr, &format!("private def t{k}{param} :"), 4, " :=");
-            hdr.pop();
-            expr.def(&mut out, &hdr);
+            expr.def(&mut out, hdr.trim_end_matches('\n'));
             let head = format!("private theorem agree_t{k}{param} :");
             write_agree(&mut out, &head, Rc::clone(&skel_refs[i]), &call, &deps);
             (expr, deps) = (Doc::atom(call), BTreeSet::from([(k, p.uses_w)]));

@@ -220,6 +220,7 @@ theorem wp_of_eval (hd : k.isDet = true) (ha : Agree js.toJetRoot k t)
     wp js env k Q (toU x) tr :=
   (wp_bridge ha he).2 hd hq
 
+-- Lean generates equation lemmas on first use. Request them here so they stay in this module.
 private theorem eqns_owned : True :=
   let _ := @Skel.cmr.eq_1; let _ := @Skel.cmr.eq_def
   let _ := @Skel.isDet.eq_1; let _ := @Skel.isDet.eq_def

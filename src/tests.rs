@@ -18,16 +18,26 @@ fn lake(args: &[&str]) -> Command {
 }
 
 fn check_lean(code: &str) -> Result<()> {
+    // The packaged crates.io tarball omits `lean/`; skip Lean checks outside a repo checkout.
     if !Path::new("lean/lakefile.toml").exists() {
         return Ok(());
     }
-    static BUILT: OnceLock<bool> = OnceLock::new();
-    let built = *BUILT.get_or_init(|| {
-        lake(&["build", "--wfail", "Simplicity2Lean"])
-            .status()
-            .is_ok_and(|s| s.success())
-    });
-    assert!(built, "lake build Simplicity2Lean failed");
+    static BUILT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+    let built =
+        BUILT.get_or_init(
+            || match lake(&["build", "--wfail", "Simplicity2Lean"]).output() {
+                Ok(out) if out.status.success() => Ok(()),
+                Ok(out) => Err(format!(
+                    "lake build Simplicity2Lean failed ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )),
+                Err(e) => Err(format!("failed to invoke lake: {e}")),
+            },
+        );
+    if let Err(msg) = built {
+        panic!("{msg}");
+    }
     let mut child = lake(&["env", "lean", "-DwarningAsError=true", "--stdin"])
         .stdin(Stdio::piped())
         .spawn()?;
@@ -37,7 +47,9 @@ fn check_lean(code: &str) -> Result<()> {
 }
 
 fn check_pair(skel: &str, live: &str) -> Result<()> {
-    let live = live.trim_start_matches("import Test.Skel\n");
+    let live = live
+        .strip_prefix("import Test.Skel\n")
+        .expect("missing Test.Skel import");
     check_lean(&format!("{skel}\n{live}"))
 }
 
@@ -152,8 +164,24 @@ fn invalid_input_and_module() {
     }
     let err = decode("{\"program\":\"AA==\"}").unwrap_err().to_string();
     assert!(err.contains("not JSON"));
+    assert!(decode(&format!("Program:\nCMR:\n{CMR}\n"))
+        .unwrap_err()
+        .to_string()
+        .contains("missing payload after Program:"));
+    assert!(decode(&format!("Program:\n{P2PK}\nCMR:\nTarget:\n"))
+        .unwrap_err()
+        .to_string()
+        .contains("missing payload after CMR:"));
 
     let root = decode(P2PK).unwrap();
+    assert!(extract(&root, "8foo")
+        .unwrap_err()
+        .to_string()
+        .contains("invalid Lean module name: 8foo"));
+    assert!(extract(&root, "Init.Foo")
+        .unwrap_err()
+        .to_string()
+        .contains("reserved Lean module prefix: Init.Foo"));
     let bad = "A. .B A..B A.B-C 8foo X.0 _ Init.Foo Std.Foo Lean.Foo Lake.Foo SimplicityCore.Spec Simplicity2Lean.Foo";
     for m in ["", "X\nend X"].into_iter().chain(bad.split(' ')) {
         assert!(extract(&root, m).is_err(), "{m}");
@@ -241,7 +269,7 @@ fn layout_width_and_inline_word_lemma() -> Result<()> {
     assert!(skel.contains("namespace «Test»\n\nprivate theorem cmr_w0 :"));
     assert!(!skel.contains("def s0") && !skel.contains("\n\n\n"));
     assert!(skel.contains("simp only [skel, Skel.cmr, cmr_w0]; decide +kernel"));
-    assert!(skel.lines().chain(live.lines()).all(|l| l.len() <= 108));
+    assert!(skel.lines().chain(live.lines()).all(|l| l.len() <= MAX_COL));
     check_pair(&skel, &live)?;
 
     let deep = build(|ctx| {
@@ -253,9 +281,15 @@ fn layout_width_and_inline_word_lemma() -> Result<()> {
         let u = N::injl(&N::pair(&t, &N::const_word(ctx, SWord::u256([0xab; 32]))).unwrap());
         N::comp(&u, &N::unit(ctx)).unwrap()
     });
-    let (skel, live, _) = extract(&deep, "Test")?;
-    assert!(skel.lines().chain(live.lines()).all(|l| l.len() <= 108));
-    check_pair(&skel, &live)
+    let wide_mid = decode("1pIIIIIIIISCAA==")?;
+    let wide_word =
+        build(|ctx| N::comp(&N::const_word(ctx, SWord::u512([0xcd; 64])), &N::unit(ctx)).unwrap());
+    for root in [deep, wide_mid, wide_word] {
+        let (skel, live, _) = extract(&root, "Test")?;
+        assert!(skel.lines().chain(live.lines()).all(|l| l.len() <= MAX_COL));
+        check_pair(&skel, &live)?;
+    }
+    Ok(())
 }
 
 #[test]

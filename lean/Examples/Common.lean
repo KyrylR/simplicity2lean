@@ -65,12 +65,14 @@ theorem wp_eq256 {x y : Hash256} (next : ∀ tr', x = y → Q .unit tr') :
     (by simp only [CoreJet.eval, toHash256, ofHash256, Bijection.right_inv, Hash256.ofBitVec_toBitVec])
     fun tr' _ h => next tr' (of_decide_eq_true h)
 
+end
+
 theorem jet_wp_map {α : Type} {B : Ty} {o : Option α} {f : α → B.Sem}
     {Q : Ty.unit.Sem → B.Sem → Prop} (h : ∀ x, o = some x → Q () (f x)) :
     ∀ a b, toU (A := .unit) a = .unit → o.map f = some b → Q a b :=
   fun () _ _ hm => let ⟨x, hx, e⟩ := Option.map_eq_some_iff.mp hm; e ▸ h x hx
 
-theorem jet_wp_word_unary {w : BitWidth} {B : Ty} {op : WordJet w .unary B}
+theorem jet_wp_word_unary {env : ElementsEnv} {w : BitWidth} {B : Ty} {op : WordJet w .unary B}
     {x : BitVec (2 ^ w.exp)} {Q : w.word.Sem → B.Sem → Prop}
     (next : Q (w.write x) (op.eval false (x, 0, 0, 0))) :
     ∀ a b, toU a = toU (w.write x) →
@@ -79,15 +81,13 @@ theorem jet_wp_word_unary {w : BitWidth} {B : Ty} {op : WordJet w .unary B}
     change CoreJet.eval (.scalar op) (w.write x) = some _
     simp only [CoreJet.eval, Inputs.unpack, BitWidth.read, BitWidth.write, Bijection.right_inv]) next
 
-theorem jet_wp_output {B : Ty} {j : ElementsJet (.word 5) (Tx.opt B)}
+theorem jet_wp_output {env : ElementsEnv} {B : Ty} {j : ElementsJet (.word 5) (Tx.opt B)}
     {f : Elements.Output → B.Sem} {i : BitVec 32} {o : Elements.Output}
     {Q : (Ty.word 5).Sem → (Tx.opt B).Sem → Prop}
     (hj : ElementsJet.jetSem.sem j env (ofU32 i) = some (Tx.optional f env.cache.tx.outputs[i.toNat]?))
     (ho : env.cache.tx.outputs[i.toNat]? = some o) (next : Q (ofU32 i) (.inr (f o))) :
     ∀ a b, toU a = toU_word 5 i → ElementsJet.jetSem.sem j env a = some b → Q a b :=
   jet_wp_val (hj.trans (by rw [ho]; rfl)) next
-
-end
 
 /-- A prepared one-input Elements run committing to `cmr`, with an optional fee output. -/
 def sampleRun (cmr spent : Hash256) (value change : BitVec 64) (fee : Option (BitVec 64)) :

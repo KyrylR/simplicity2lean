@@ -26,8 +26,8 @@ def CmrHead.hash (jr : Merkle.JetRoot J) : CmrHead (Σ A B, J A B) → Hash256
   | .pair l r => Merkle.cmrPair l r | .fail h₁ h₂ => Merkle.cmrFail h₁ h₂
   | .word n w => Merkle.wordCmr n w | .jet ⟨_, _, j⟩ => jr.cmr j
 
-/-- Constant-commitment leaves whose distinctness is proved by `JetInjective`
-rather than treated as a hash collision. -/
+/-- Leaves distinguished by `JetInjective` for jets and by computation
+for the fixed `iden`, `unit`, and `witness` commitments. -/
 def CmrHead.isJetOrConstLeaf {Jet : Type} : CmrHead Jet → Bool
   | .iden | .unit | .witness | .jet _ => true
   | _ => false
@@ -173,10 +173,16 @@ theorem certified_sound {Env : Type} {js : JetSem J Env} {H : Hash256}
     P env (evalTrace js env t () []) ∨ Collision js.toJetRoot k t :=
   (agree_or_collision hi (hc.1.trans h.symm)).imp_left fun ha => hc.2 env t ha he
 
+-- Lean generates equation lemmas on first use. Request them here so they stay in this module.
 private theorem eqns_owned : True :=
-  let _ := @CmrHead.hash.eq_1; let _ := @CmrHead.isJetOrConstLeaf.eq_1
-  let _ := @head.eq_1; let _ := @Skel.head.eq_1
-  let _ := @HeadCollision.eq_1; let _ := @Certified.eq_1
+  let _ := @instDecidableEqCmrHead.eq_1; let _ := @instDecidableEqCmrHead.eq_def
+  let _ := @instDecidableEqCmrHead.decEq.eq_1; let _ := @instDecidableEqCmrHead.decEq.eq_def
+  let _ := @CmrHead.hash.eq_1; let _ := @CmrHead.hash.eq_def
+  let _ := @CmrHead.isJetOrConstLeaf.eq_1; let _ := @CmrHead.isJetOrConstLeaf.eq_def
+  let _ := @head.eq_1; let _ := @head.eq_def
+  let _ := @Skel.head.eq_1; let _ := @Skel.head.eq_def
+  let _ := @HeadCollision.eq_1; let _ := @HeadCollision.eq_def
+  let _ := @Certified.eq_1; let _ := @Certified.eq_def
   trivial
 
 end Simplicity2Lean

@@ -21,8 +21,9 @@ safety (`ElementsCertified` / `ElementsSound`) and spend-path liveness
 - **`last_will`** — Enforces one of three spend paths: inheritor after a
   25,920-block BIP-68 relative locktime, cold key, or hot-key refresh covenant.
   Because `recursive_covenant()` leaves output amounts unconstrained,
-  `hot_key_fee_drain_live` proves a concrete spend burning 1 L-BTC as fee while
-  keeping 0 sats in the covenant output.
+  `hot_key_fee_drain_live` proves a successful hot-key execution in the formal
+  Elements model assigning 1 L-BTC to fees while leaving 0 sats in the covenant
+  output.
 - **`hash_loop`** — Deterministic, zero-witness 256-iteration `for_while`
   SHA-256 loop. An inductive proof handles the loop structure, paired with a
   separate kernel-checked `SHA256.hashBytes allBytes = expectedHash` theorem,

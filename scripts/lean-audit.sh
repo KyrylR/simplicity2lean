@@ -11,8 +11,8 @@ export LEAN_ABORT_ON_PANIC=1
 export LAKE_ARTIFACT_CACHE=false
 unset LAKE_CACHE_DIR
 
-# Pinned SHA-256 over the sorted on-disk digests of all simplicity-spec Lean
-# sources and spec manifests at c4b055fff75c9042ac90f344a38965d16e0813b0.
+# Pinned SHA-256 over the on-disk digests of all simplicity-spec Lean sources
+# (sorted by path) and spec manifests at c4b055fff75c9042ac90f344a38965d16e0813b0.
 SPEC_REV="c4b055fff75c9042ac90f344a38965d16e0813b0"
 SPEC_TREE_SHA256="d2a0bbf900778c8e6cf99f1a5a429d6f7ed757b6effc654725ff2240d40af5be"
 DIGEST=(sha256sum)
@@ -129,7 +129,8 @@ discover_modules() {
     local root
     for root in Simplicity2Lean Examples; do
         [[ ! -f "$root.lean" ]] || echo "$root"
-        [[ ! -d "$root" ]] || find "$root" -type f -name '*.lean' | sed 's/\.lean$//;s|/|.|g' | sort
+        [[ ! -d "$root" ]] || find "$root" -type f -name '*.lean' |
+            sed 's/\.lean$//;s|/|.|g' | sort || return 1
     done
 }
 
@@ -320,7 +321,7 @@ private def rebuildConstantInfo : ConstantInfo → RebuildM ConstantInfo
   | ci => fail s!"forbidden declaration kind for {ci.name}"
 
 -- Compare every field of a rebuilt ConstantInfo against the C++ kernel's replayed one,
--- using exact Expr.equal + cached Expr.data equality without redundant Expr.eqv passes.
+-- using exact Expr.equal + cached Expr.data equality (unlike derived BEq / Expr.eqv).
 private def constantInfoEq (a b : ConstantInfo) : Bool :=
   a.name == b.name && a.levelParams == b.levelParams && exprEq a.type b.type &&
   match a, b with
@@ -397,13 +398,13 @@ private def expectedHash (cmr : String) : IO Expr := do
     mkApp h (mkApp2 (mkConst ``BitVec.ofNat) (mkRawNatLit 32) (mkRawNatLit word))
 
 private def checkContract (env : Environment) (decls : DeclTable) (kenv : Kernel.Environment)
-    (trusted : NameHashSet) (spec thm : Name) (cmr : String) : IO (Array String) := do
-  let policy := spec.getPrefix ++ `Policy
-  ensure !(trustedPrefix spec || trustedPrefix policy),
-    s!"contract module may not use a trusted prefix: {spec}"
+    (trusted : NameHashSet) (specMod thm : Name) (cmr : String) : IO (Array String) := do
+  let policy := specMod.getPrefix ++ `Policy
+  ensure !(trustedPrefix specMod || trustedPrefix policy),
+    s!"contract module may not use a trusted prefix: {specMod}"
   let some (.thmInfo tv) := kenv.find? thm | fail s!"expected theorem {thm}"
-  ensure tv.levelParams.isEmpty && (← ownerOf decls thm) == spec,
-    s!"{thm}: expected a monomorphic theorem in {spec}"
+  ensure tv.levelParams.isEmpty && (← ownerOf decls thm) == specMod,
+    s!"{thm}: expected a monomorphic theorem in {specMod}"
   -- The certificate itself binds the skeleton to H. Do not reduce or constrain k.
   let .app (.app (.app (.const `Simplicity2Lean.ElementsCertified []) (.const h [])) _) (.const p []) :=
     tv.type | fail s!"{thm}: expected ElementsCertified H k P with named H and P"
@@ -428,7 +429,7 @@ private def checkContract (env : Environment) (decls : DeclTable) (kenv : Kernel
 private def loadEnv (mods : Array Name) : IO (Environment × Environment × NameHashSet) := do
   let imp (ms : Array Name) := importModules (ms.map ({ module := · })) {}
     (trustLevel := 0) (plugins := #[]) (loadExts := false) (level := .private)
-  -- Compute exact trusted closure from the two Phase-1 roots (never trust by prefix alone).
+  -- Compute exact trusted closure from the two base trusted roots (excluding Policy).
   let trustedEnv ← imp #[`SimplicityCore.Spec, `Simplicity2Lean]
   let trusted := trustedEnv.header.moduleNames.foldl (·.insert ·) {}
   let env ← imp (mods ++ #[`SimplicityCore.Spec, `Simplicity2Lean])
@@ -462,8 +463,8 @@ private def checkModule (verify : Bool) (mods : Array Name) (trusted : NameHashS
 
 private def replayAndCheck (trustedEnv : Environment) (decls : DeclTable)
     (untrustedMap : Std.HashMap Name ConstantInfo) : IO Kernel.Environment := do
-  -- Replay every canonically rebuilt untrusted constant through the C++ Lean kernel
-  -- and verify every ConstantInfo matches field-for-field with exact Expr.equal + data.
+  -- Replay rebuilt non-partial declarations and compare every ConstantInfo field.
+  -- Lean skips partial definitions, so validate their safe-parent exception separately.
   let kenv := (← trustedEnv.replay untrustedMap).toKernelEnv
   for (c, rebuilt) in untrustedMap do
     let m ← ownerOf decls c
@@ -528,6 +529,8 @@ private def runMain (args : List String) : RebuildM Unit := do
   let kenv ← replayAndCheck trustedEnv decls untrustedMap
   let mut msgs := #[]
   if verify then msgs := ← checkContract env decls kenv trusted specMod thm.toName cmr
+  -- A partial helper can reference itself among its dependencies; replay omits it.
+  -- Drop only permitted missing helpers so auditDecls still rejects every other missing name.
   let safeRoots := roots.filter fun c =>
     (kenv.find? c).isSome || match decls.get? c with
       | some (m, ci) => !(ci.isPartial && isAllowedPartial kenv decls m c)
@@ -546,8 +549,8 @@ def main (args : List String) : IO Unit := do
 LEAN
 }
 
-# Parse the entire script into memory in main() before Phase 2 runs, preventing
-# build-time code from rewriting the script tail on disk.
+# Define the complete audit flow before invoking build-time code so later
+# edits to the script cannot change the already-parsed function body.
 main() {
     local script_path verify=0 no_build=0 thm= cmr= target= policy_target= policy_rel= mods=
     script_path="$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
@@ -564,7 +567,7 @@ main() {
         [[ $contract != Spec ]] || die "missing contract prefix before Spec"
         target=${contract%.Spec}.Spec
         policy_target=${target%.Spec}.Policy
-        case ${policy_target%%.*} in
+        case ${target%%.*} in
             Init|Std|Lean|Lake|SimplicityCore|Simplicity2Lean)
                 die "contract module may not use a trusted prefix: $target" ;;
         esac

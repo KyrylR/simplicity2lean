@@ -24,9 +24,6 @@ theorem toU_inj : {A : Ty} → {x y : A.Sem} → toU x = toU y → x = y
 /-- Erased value of a constant `2^n`-bit word. -/
 def toU_word (n : Nat) (w : BitVec (2 ^ n)) : UVal := toU ((Ty.wordEquiv n).invFun w)
 
-theorem toU_eq_word {n : Nat} {w : BitVec (2 ^ n)} {x : (Ty.word n).Sem}
-    (h : toU x = toU_word n w) : x = (Ty.wordEquiv n).invFun w := toU_inj h
-
 theorem jet_wp_elim {A B : Ty} {f : A.Sem → Option B.Sem} {a : A.Sem}
     {Q : A.Sem → B.Sem → Prop} (h : ∀ b, f a = some b → Q a b) :
     ∀ a' b', toU a' = toU a → f a' = some b' → Q a' b' :=
@@ -42,7 +39,10 @@ theorem jet_wp_unit {B : Ty} {f : Ty.unit.Sem → Option B.Sem} {b : B.Sem}
     ∀ a' b', toU (A := .unit) a' = .unit → f a' = some b' → Q a' b' :=
   jet_wp_val (A := .unit) he hq
 
+-- Lean generates equation lemmas on first use. Request them here so they stay in this module.
 private theorem eqns_owned : True :=
-  let _ := @toU.eq_1; let _ := @toU.eq_def; let _ := @toU_word.eq_1; trivial
+  let _ := @toU.eq_1; let _ := @toU.eq_def
+  let _ := @toU_word.eq_1; let _ := @toU_word.eq_def
+  trivial
 
 end Simplicity2Lean

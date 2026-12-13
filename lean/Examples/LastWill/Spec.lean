@@ -2,15 +2,17 @@ import Examples.Common
 import Examples.LastWill.Live
 import Examples.LastWill.Policy
 
-open Simplicity Simplicity2Lean Examples.Common CoreJet
+open Simplicity Simplicity2Lean Examples.Common
 
 namespace Examples.LastWill
 
-variable {env : ElementsEnv} {Q : UVal → ElementsTrace → Prop}
+section
+
+variable {env : ElementsEnv} {tr : ElementsTrace}
 
 /-- `s2` implements `enforce_relative_distance`: version ≥ 2 and a block-based
 BIP-68 relative locktime of at least 25920 blocks. -/
-private theorem wp_distance {tr : ElementsTrace}
+private theorem wp_distance {Q : UVal → ElementsTrace → Prop}
     (next : ∀ tr', RelativeBlockLock 25920 env → Q .unit tr') :
     wp ElementsJet.jetSem env s2 Q (toU_word 4 25920) tr :=
   jet_wp_unit rfl <| wp_le .w32 fun _ version => jet_wp_map fun cur hcur => by
@@ -25,7 +27,7 @@ private theorem wp_distance {tr : ElementsTrace}
 
 /-- `s9` implements `recursive_covenant`: exactly two outputs, where output 0
 keeps the spent script hash and output 1 is a fee output. -/
-private theorem wp_refresh (wf : env.WF) {tr : ElementsTrace} (signed : SignedBy hotPk env tr) :
+private theorem wp_refresh (wf : env.WF) (signed : SignedBy hotPk env tr) :
     wp ElementsJet.jetSem env s9 (fun _ => Policy env) .unit tr := by
   refine wp_frame SignedBy.mono signed (jet_wp_unit rfl (wp_eq .w32 fun _ _ count => ?_))
   have len : env.cache.tx.outputs.length = 2 := by
@@ -39,6 +41,8 @@ private theorem wp_refresh (wf : env.WF) {tr : ElementsTrace} (signed : SignedBy
     wp_verify_bit (Q := fun _ tr' => SignedBy hotPk env tr' → Policy env tr')
       fun _ _ fee signed' => .inr (.inr ⟨signed', cur, out0, out1, hcur, ho, scripts.symm, fee⟩)
 
+end
+
 theorem certified : ElementsCertified cmr skel Policy :=
   elements_certified_of_wp skel_cmr fun _ wf _ => fun
     | .inl _ => wp_distance fun _ lock => wp_checksig fun _ signed => .inl ⟨lock, signed⟩
@@ -48,8 +52,8 @@ theorem certified : ElementsCertified cmr skel Policy :=
 
 theorem sound : ElementsSound cmr skel Policy := elements_certified_sound certified
 
-/-- One L-BTC under the covenant script `OP_TRUE`. The refresh keeps the
-script in output 0 but moves the entire value into the explicit fee output. -/
+/-- A one-L-BTC test run using `OP_TRUE` as the sample spent and output script.
+The hot-key refresh preserves its hash while assigning the full value to fees. -/
 def feeDrainEnv : ElementsEnv :=
   sampleRun cmr (SHA256.hashBytes [0x51]) 100_000_000 0 (some 100_000_000)
 theorem feeDrainEnv_wf : feeDrainEnv.WF := sampleRun_wf _ _ _ _ _

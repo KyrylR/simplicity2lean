@@ -8,9 +8,9 @@ namespace Examples.HashLoop
 
 /-! ### Compositional `for_while` specification
 
-`HashLoop` has no witnesses or hidden branches. Describing each `for_while`
-layer by the byte batch and stop flag it produces proves both `live` and (via
-`wp_of_eval`) `certified` without arithmetic indexing. -/
+The extracted `HashLoop` skeleton contains no `.witness` or `.hidden` nodes.
+Describing each `for_while` layer by the byte batch and stop flag it produces proves
+both `live` and (via `wp_of_eval`) `certified` without arithmetic indexing. -/
 
 private abbrev ETerm := Term ElementsJet
 private abbrev ev := Simplicity.eval ElementsJet.jetSem
@@ -34,7 +34,7 @@ private def fw0T {A B C : Ty} (g : ETerm (.prod A (.prod C (.word 0))) (.sum B A
     ETerm (.prod A C) (.sum B A) :=
   let call (b : ETerm _ (.word 0)) := .comp (.pair (.take .iden) (.pair (.drop .iden) b)) g
   .comp (.pair (call (.injl .unit)) (.drop .iden)) (.case (.injl (.take .iden)) (call (.injr .unit)))
-/-- Split a `2 ^ (n + 1)`-bit counter into high and low `2 ^ n`-bit halves for nested `forWhile`. -/
+/-- Pass the nested loops' high and low counter halves to `g` as one word. -/
 private def adaptT {A B C : Ty} {n : Nat} (g : ETerm (.prod A (.prod C (.word (n + 1)))) B) :
     ETerm (.prod A (.prod (.prod C (.word n)) (.word n))) B :=
   .comp (.pair (.take .iden) (.pair (.drop (.take (.take .iden)))
@@ -127,7 +127,7 @@ private theorem ev_body : EvalLayer byte bodyT := by
       congrArg (Option.map (ofHash256 ∘ ctx8Finalize)) (ctx8Decode_encode s' hs')
   | false => exact ⟨rfl, trivial⟩
 
-/-- The only computation left to the kernel: SHA-256 of the 256 counter bytes `0x00..0xff`. -/
+/-- SHA-256 of the 256 counter bytes `0x00..0xff`, checked by the kernel. -/
 theorem hash_all : SHA256.hashBytes allBytes = expectedHash := by decide +kernel
 
 private theorem eval_shape {S X env s x} {init : ETerm .unit S} {loop : ETerm (.prod S .unit) X}
@@ -139,7 +139,8 @@ private theorem eval_shape {S X env s x} {init : ETerm .unit S} {loop : ETerm (.
 
 private theorem eval_prog (env : ElementsEnv) :
     ev env (prog ⟨⟩) () = some () ∧ Policy env (trOf env (prog ⟨⟩) () []) := by
-  have hlen : allBytes.length < 2 ^ 61 := by rw [allBytes, List.length_map, List.length_range]; decide
+  have hlen : allBytes.length < 2 ^ 61 :=
+    ((List.length_map _).trans List.length_range).symm ▸ (by decide : 256 < 2 ^ 61)
   let s := allBytes.foldl Ctx8State.push ctx8Init
   have hadd : ctx8Add ctx8Init allBytes = some s := if_pos (by simpa [ctx8Init] using hlen)
   have hfin : ctx8Finalize s = expectedHash :=
