@@ -1,5 +1,2 @@
-import Simplicity2Lean.UVal
-import Simplicity2Lean.Skel
-import Simplicity2Lean.Certified
 import Simplicity2Lean.Elements
 import Simplicity2Lean.WordCmr

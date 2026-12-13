@@ -6,7 +6,6 @@ open Simplicity
 namespace Simplicity2Lean
 
 abbrev ElementsEnv := Simplicity.Elements.Run
-
 def ElementsEnv.scriptCmr (env : ElementsEnv) : Hash256 := env.tap.scriptCmr
 
 /-- The conditions on the spec view of a prepared Elements run. The raw
@@ -33,19 +32,15 @@ private def root (i : Fin ElementsJet.count) : Hash256 :=
 set_option maxRecDepth 2048 in
 private theorem root_mem (i : Fin ElementsJet.count) : (root i, i.val) ∈ roots.zipIdx := by
   have len : roots.length = ElementsJet.count := by decide +kernel
+  have n : (ElementsJet.inherited.map (fun r => Hash256.ofBitVec r.2)).length = CoreJet.count :=
+    (List.length_map _).trans (by decide +kernel)
   refine List.mem_iff_getElem.mpr ⟨i.val, by rw [List.length_zipIdx, len]; exact i.isLt, ?_⟩
   rw [List.getElem_zipIdx, Nat.zero_add]
   unfold roots root ElementsJet.entry
-  have n : ElementsJet.inherited.length = CoreJet.count := by decide +kernel
   cases Nat.decLt i.val CoreJet.count with
-  | isTrue h =>
-    rw [List.getElem_append_left (by rw [List.length_map, n]; exact h), List.getElem_map]
-    rfl
+  | isTrue h => rw [List.getElem_append_left (n ▸ h), List.getElem_map]; rfl
   | isFalse h =>
-    rw [List.getElem_append_right (by rw [List.length_map, n]; exact Nat.le_of_not_lt h),
-        List.getElem_map]
-    simp only [List.length_map, n]
-    rfl
+    rw [List.getElem_append_right (n ▸ Nat.le_of_not_lt h), List.getElem_map]; simp only [n]; rfl
 
 -- The first word modulo 13350 separates these 471 roots. Pack the inverse
 -- into nine-bit slots. Only the checked left inverse below matters for soundness.
@@ -54,8 +49,7 @@ private def offset (h : Hash256) : Nat := h.w0.toNat % 13350 * 9
 private def rootTable : Nat :=
   roots.zipIdx.foldl (fun acc (r, i) => acc ||| (i <<< offset r)) 0
 
-private def inverse (h : Hash256) : Nat :=
-  (rootTable >>> offset h) &&& (2 ^ 9 - 1)
+private def inverse (h : Hash256) : Nat := (rootTable >>> offset h) &&& (2 ^ 9 - 1)
 
 private theorem check_roots (i : Fin ElementsJet.count) :
     inverse (root i) = i.val ∧ root i ≠ Merkle.cmrUnit ∧
@@ -65,20 +59,15 @@ private theorem check_roots (i : Fin ElementsJet.count) :
   have good := List.all_eq_true.mp h _ (root_mem i)
   exact of_decide_eq_true good
 
-private def entryJet (i : Fin ElementsJet.count) : Σ A B, ElementsJet A B :=
-  let r := ElementsJet.entry i.val i.isLt
-  ⟨r.src, r.tgt, r.jet⟩
-
 theorem elementsJet_injective : JetInjective ElementsJet.jetRoot where
   inj j₁ j₂ e := by
-    have h : j₁.id = j₂.id := calc
-      j₁.id = inverse (root ⟨j₁.id, j₁.id_lt⟩) := (check_roots ⟨j₁.id, j₁.id_lt⟩).1.symm
-      _ = inverse (root ⟨j₂.id, j₂.id_lt⟩) := congrArg inverse e
-      _ = j₂.id := (check_roots ⟨j₂.id, j₂.id_lt⟩).1
-    calc (⟨_, _, j₁⟩ : Σ A B, ElementsJet A B)
-      _ = entryJet ⟨j₁.id, j₁.id_lt⟩ := (ElementsJet.entry_jet j₁).symm
-      _ = entryJet ⟨j₂.id, j₂.id_lt⟩ := congrArg entryJet (Fin.ext h)
-      _ = ⟨_, _, j₂⟩ := ElementsJet.entry_jet j₂
+    let f (i : Fin ElementsJet.count) : Σ A B, ElementsJet A B :=
+      let r := ElementsJet.entry i.val i.isLt; ⟨r.src, r.tgt, r.jet⟩
+    let i₁ : Fin ElementsJet.count := ⟨j₁.id, j₁.id_lt⟩
+    let i₂ : Fin ElementsJet.count := ⟨j₂.id, j₂.id_lt⟩
+    have h : i₁ = i₂ :=
+      Fin.ext ((check_roots i₁).1.symm.trans ((congrArg inverse e).trans (check_roots i₂).1))
+    exact (ElementsJet.entry_jet j₁).symm.trans ((congrArg f h).trans (ElementsJet.entry_jet j₂))
   disjoint j := (check_roots ⟨j.id, j.id_lt⟩).2
 
 abbrev ElementsTrace := List (JetCall ElementsJet)
@@ -117,17 +106,7 @@ theorem elements_certified_of_wp (h : k.cmr ElementsJet.jetRoot = H)
       wp ElementsJet.jetSem env k (fun _ tr => P env tr) .unit []) : ElementsCertified H k P :=
   ⟨h, fun env _ ha he wf hc => bridge (Q := fun _ tr => P env tr) ha he (hw env wf hc)⟩
 
-theorem elements_certified_live {W : Type} {prog : W → Term ElementsJet .unit .unit}
-    (hc : ElementsCertified H k P) (hl : ElementsLive H k prog) :
-    ∃ (env : ElementsEnv) (w : W), env.WF ∧ env.scriptCmr = H ∧
-      P env (evalTrace ElementsJet.jetSem env (prog w) () []) :=
-  let ⟨env, w, wf, h, ha, he⟩ := hl
-  ⟨env, w, wf, h, hc.2 env (prog w) ha he wf h⟩
-
-theorem elements_certified_sound (hc : ElementsCertified H k P)
-    (env : ElementsEnv) (t : Term ElementsJet .unit .unit) (wf : env.WF) (hs : env.scriptCmr = H)
-    (h : Merkle.cmr ElementsJet.jetRoot t = H) (he : eval ElementsJet.jetSem env t () = some ()) :
-    P env (evalTrace ElementsJet.jetSem env t () []) ∨ Collision ElementsJet.jetRoot k t :=
-  (certified_sound elementsJet_injective hc env t h he).imp_left fun p => p wf hs
+theorem elements_certified_sound (hc : ElementsCertified H k P) : ElementsSound H k P :=
+  fun env t wf hs h he => (certified_sound elementsJet_injective hc env t h he).imp_left (· wf hs)
 
 end Simplicity2Lean

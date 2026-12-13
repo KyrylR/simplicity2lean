@@ -3,10 +3,11 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Run full CI gate: Rust checks, Lean hygiene audit, and all verified examples
 check: rust verify-hygiene verify-examples
 
-# Check formatting, unit + jet-catalog tests (needs lean/), and clippy
+# Check formatting, Lean prerequisite, unit + jet-catalog tests, and clippy
 rust:
     test -f lean/lakefile.toml
     cargo fmt --all -- --check
+    cd lean && lake build --wfail Simplicity2Lean
     cargo test --all-targets --locked
     cargo clippy --all-targets --locked -- -D warnings
 
@@ -14,7 +15,7 @@ rust:
 lean:
     cd lean && lake build --wfail
 
-# Rebuild trusted kernel roots and audit all non-Init declarations
+# Build, kernel-audit, and leanchecker-replay all non-Init declarations
 verify-hygiene:
     ./scripts/lean-audit.sh lean
 

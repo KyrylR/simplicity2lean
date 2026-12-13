@@ -4,6 +4,7 @@ namespace Examples.P2PK
 
 def s0 : Skel ElementsJet :=
   .word 8 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
+
 private theorem cmr_s0 : s0.cmr ElementsJet.jetRoot = .ofBitVec 0xe56d6a389be8990b0737ef46b172d1fd30d7272d504e2aa5da591e4e5e5ec945#256 := by simp only [s0, Skel.cmr, wordCmr_eq_fast]; decide +kernel
 
 def cmr : Simplicity.Hash256 := Simplicity.Hash256.mk

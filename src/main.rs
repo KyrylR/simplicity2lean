@@ -5,22 +5,19 @@ use simplicity::dag::{DagLike, InternalSharing};
 use simplicity::types::{CompleteBound, Final};
 use simplicity::{jet::Elements, node::Inner::*, BitIter, Cmr, CommitNode, FailEntropy, Tmr};
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::{env, fs, io};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "Usage: simplicity2lean extract <input> --module <ModulePrefix> --out-dir <dir>
-Read raw base64 or plain-text simc output (Program: / optional CMR:, not JSON)
-from a file or - for stdin. Write Skel.lean and Live.lean.";
+const USAGE: &str = "\
+Usage: simplicity2lean extract <input> --module <ModulePrefix> --out-dir <dir>
 
-enum Cmd {
-    Help,
-    Version,
-    Extract(OsString, String, PathBuf),
-}
+Read a base64 Elements program or plain-text simc output.
+Use - to read from stdin. JSON is unsupported.
+Write Skel.lean and Live.lean to <dir>.";
 
 fn main() {
     if let Err(e) = run() {
@@ -29,105 +26,96 @@ fn main() {
     }
 }
 
-fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Cmd> {
-    let args: Vec<_> = args.into_iter().collect();
+fn run() -> Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [] => Ok(Cmd::Help),
-        [f] if f == "--help" || f == "-h" => Ok(Cmd::Help),
-        [f] if f == "--version" || f == "-V" => Ok(Cmd::Version),
+        [] => println!("{USAGE}"),
+        [f] if f == "--help" || f == "-h" => println!("{USAGE}"),
+        [f] if f == "--version" || f == "-V" => {
+            println!("simplicity2lean {}", env!("CARGO_PKG_VERSION"));
+        }
         [sub, input, mf, module, of, dir]
             if sub == "extract" && mf == "--module" && of == "--out-dir" && !dir.is_empty() =>
         {
-            let m = module.to_str().ok_or("module name must be valid UTF-8")?;
-            Ok(Cmd::Extract(input.clone(), m.to_owned(), dir.into()))
-        }
-        _ => Err(USAGE.into()),
-    }
-}
-
-fn run() -> Result<()> {
-    match parse_args(env::args_os().skip(1))? {
-        Cmd::Help => println!("{USAGE}"),
-        Cmd::Version => println!("simplicity2lean {}", env!("CARGO_PKG_VERSION")),
-        Cmd::Extract(input, module, dir) => {
+            let module = module.to_str().ok_or("module name must be valid UTF-8")?;
             let data = if input == "-" {
                 io::read_to_string(io::stdin())?
             } else {
-                fs::read_to_string(&input)?
+                fs::read_to_string(input)?
             };
-            let (skel, live, stats) = extract(decode(&data)?.as_ref(), &module)?;
-            write_outputs(&dir, &skel, &live)?;
+            let (skel, live, stats) = extract(decode(&data)?.as_ref(), module)?;
+            write_outputs(Path::new(dir), &skel, &live)?;
             eprintln!("{stats}");
         }
+        _ => return Err(USAGE.into()),
     }
     Ok(())
 }
 
+// Stage both files and roll back Skel.lean if committing Live.lean fails so the pair stays matched.
 fn write_outputs(dir: &Path, skel: &str, live: &str) -> Result<()> {
     fs::create_dir_all(dir)?;
     let (s_out, l_out) = (dir.join("Skel.lean"), dir.join("Live.lean"));
-    if s_out.is_dir() || l_out.is_dir() {
-        return Err("Skel.lean or Live.lean target is a directory".into());
+    if s_out.is_dir() {
+        return Err("Skel.lean target is a directory".into());
     }
     let (s_tmp, l_tmp) = (dir.join(".Skel.lean.tmp"), dir.join(".Live.lean.tmp"));
     let s_bak = dir.join(".Skel.lean.bak");
-    let res = fs::write(&s_tmp, skel)
-        .and_then(|()| fs::write(&l_tmp, live))
-        .and_then(|()| commit_pair(&s_tmp, &l_tmp, &s_bak, &s_out, &l_out));
-    if res.is_err() {
+    let (mut backed_up, mut placed) = (false, false);
+    let res = (|| -> io::Result<()> {
+        fs::write(&s_tmp, skel)?;
+        fs::write(&l_tmp, live)?;
+        if s_out.symlink_metadata().is_ok() {
+            fs::rename(&s_out, &s_bak)?;
+            backed_up = true;
+        }
+        fs::rename(&s_tmp, &s_out)?;
+        placed = true;
+        fs::rename(&l_tmp, &l_out)
+    })();
+    if let Err(e) = res {
         let _ = fs::remove_file(&s_tmp);
         let _ = fs::remove_file(&l_tmp);
+        let restore = match (backed_up, placed) {
+            (true, _) => fs::rename(&s_bak, &s_out),
+            (false, true) => fs::remove_file(&s_out),
+            (false, false) => Ok(()),
+        };
+        return match restore {
+            Ok(()) => Err(e.into()),
+            Err(re) => Err(format!("{e} (rollback failed: {re})").into()),
+        };
     }
-    Ok(res?)
-}
-
-fn commit_pair(
-    s_tmp: &Path,
-    l_tmp: &Path,
-    s_bak: &Path,
-    s_out: &Path,
-    l_out: &Path,
-) -> io::Result<()> {
-    let had_skel = s_out.exists();
-    if had_skel {
-        fs::rename(s_out, s_bak)?;
+    if backed_up {
+        let _ = fs::remove_file(&s_bak);
     }
-    let r = fs::rename(s_tmp, s_out).and_then(|()| fs::rename(l_tmp, l_out));
-    if r.is_err() {
-        let _ = fs::remove_file(s_out);
-        if had_skel {
-            let _ = fs::rename(s_bak, s_out);
-        }
-    } else {
-        let _ = fs::remove_file(s_bak);
-    }
-    r
-}
-
-fn section<'a>(lines: &[&'a str], header: &str) -> Result<Option<&'a str>> {
-    let mut hits = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &s)| (s == header).then_some(i));
-    let Some(i) = hits.next() else {
-        return Ok(None);
-    };
-    if hits.next().is_some() {
-        return Err(format!("multiple {header} blocks").into());
-    }
-    let val = lines.get(i + 1).copied().filter(|s| !s.is_empty());
-    Ok(Some(val.ok_or_else(|| {
-        format!("missing payload after {header}")
-    })?))
+    Ok(())
 }
 
 fn decode(data: &str) -> Result<Arc<CommitNode>> {
     let lines: Vec<_> = data.lines().map(str::trim).collect();
-    let (prog, cmr) = (section(&lines, "Program:")?, section(&lines, "CMR:")?);
-    let b64 = match prog {
-        Some(s) => s,
-        None if cmr.is_some() => return Err("CMR: without Program:".into()),
-        None => data.trim(),
+    let section = |hdr: &str| -> Result<Option<&str>> {
+        let hits: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, &s)| s == hdr)
+            .collect();
+        match hits.as_slice() {
+            [] => Ok(None),
+            [(i, _)] => lines
+                .get(i + 1)
+                .copied()
+                .filter(|s| !s.is_empty())
+                .map(Some)
+                .ok_or_else(|| format!("missing payload after {hdr}").into()),
+            _ => Err(format!("multiple {hdr} blocks").into()),
+        }
+    };
+    let (prog, cmr) = (section("Program:")?, section("CMR:")?);
+    let b64 = match (prog, cmr) {
+        (Some(s), _) => s,
+        (None, Some(_)) => return Err("CMR: without Program:".into()),
+        (None, None) => data.trim(),
     };
     let bytes = STANDARD.decode(b64).map_err(|e| {
         format!(
@@ -136,21 +124,30 @@ fn decode(data: &str) -> Result<Arc<CommitNode>> {
     })?;
     let root = CommitNode::decode::<_, Elements>(BitIter::from(bytes))
         .map_err(|e| format!("cannot decode a 1 ⊢ 1 Elements program: {e}"))?;
-    if let Some(expected) = cmr {
-        let actual = root.cmr().to_string();
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(format!("CMR mismatch: expected {expected}, decoded {actual}").into());
+    if let Some(exp) = cmr {
+        let got = root.cmr().to_string();
+        if !got.eq_ignore_ascii_case(exp) {
+            return Err(format!("CMR mismatch: expected {exp}, decoded {got}").into());
         }
     }
     Ok(root)
 }
 
-fn capitalized(s: &str) -> String {
-    s[..1].to_ascii_uppercase() + &s[1..]
-}
-
-fn core_jet(name: &str, family: &str, op: &str) -> Option<String> {
-    let expr = match family {
+fn jet(name: &str) -> Result<String> {
+    let mut parts = name.split('_');
+    let family = parts.next().unwrap();
+    if family == "broken" {
+        return Err(format!("deprecated jet {name}").into());
+    }
+    let op = parts.fold(family.to_owned(), |mut acc, p| {
+        let mut ch = p.chars();
+        if let Some(c) = ch.next() {
+            acc.push(c.to_ascii_uppercase());
+            acc.push_str(ch.as_str());
+        }
+        acc
+    });
+    let core = match family {
         "div" if name == "div_mod_128_64" => ".scalar .divMod128_64".into(),
         "parse" => format!(".scalar .{op}"),
         "sha" if name.starts_with("sha_256_ctx_8_add_") && !name.contains("buffer") => {
@@ -163,7 +160,9 @@ fn core_jet(name: &str, family: &str, op: &str) -> Option<String> {
         | "point" | "bip" => format!(".curve .{op}"),
         "check" if name == "check_sig_verify" => format!(".curve .{op}"),
         _ => {
-            let i = name.find(|c: char| c.is_ascii_digit())?;
+            let Some(i) = name.find(|c: char| c.is_ascii_digit()) else {
+                return Ok(format!(".{op}"));
+            };
             let (w, base) = (
                 &name[i..],
                 op.trim_end_matches(|c: char| c.is_ascii_digit()),
@@ -175,23 +174,10 @@ fn core_jet(name: &str, family: &str, op: &str) -> Option<String> {
             }
         }
     };
-    Some(expr)
+    Ok(format!(".core {}", paren(&core)))
 }
 
-fn jet(name: &str) -> Result<String> {
-    let mut parts = name.split('_');
-    let family = parts.next().unwrap();
-    if family == "broken" {
-        return Err(format!("deprecated jet {name}").into());
-    }
-    let op = family.to_owned() + &parts.map(capitalized).collect::<String>();
-    Ok(match core_jet(name, family, &op) {
-        Some(c) if c.contains(' ') => format!(".core ({c})"),
-        Some(c) => format!(".core {c}"),
-        None => format!(".{op}"),
-    })
-}
-
+// Canonical `Hash256` literal checked verbatim by `scripts/lean-audit.sh`.
 fn hash(h: [u8; 32]) -> String {
     let mut s = "Simplicity.Hash256.mk".to_owned();
     for (i, &bytes) in h.as_chunks::<4>().0.iter().enumerate() {
@@ -212,22 +198,21 @@ fn paren(s: &str) -> String {
 
 fn join_bin(head: &str, l: &str, r: &str) -> String {
     let (pl, pr) = (paren(l), paren(r));
-    if !pl.contains('\n') && !pr.contains('\n') && head.len() + pl.len() + pr.len() + 2 <= 96 {
+    let flat = !head.contains('\n') && !pl.contains('\n') && !pr.contains('\n');
+    if flat && head.len() + pl.len() + pr.len() + 2 <= 84 {
         return format!("{head} {pl} {pr}");
     }
     let left = format!("{head} {}", pl.replace('\n', "\n  "));
-    let tail = left.len() - left.rfind('\n').map_or(0, |i| i + 1);
-    if !pr.contains('\n') && tail + 1 + pr.len() <= 96 {
-        format!("{left} {pr}")
-    } else if head.starts_with(".comp") && r.starts_with(".comp") {
-        format!("{left}\n  {pr}")
+    let right = if head.starts_with(".comp") && r.starts_with(".comp") {
+        pr
     } else {
-        format!("{left}\n  {}", pr.replace('\n', "\n  "))
-    }
+        pr.replace('\n', "\n  ")
+    };
+    format!("{left}\n  {right}")
 }
 
 fn fmt_def(header: &str, body: &str) -> String {
-    if !body.contains('\n') && header.len() + 1 + body.len() <= 100 {
+    if !header.contains('\n') && !body.contains('\n') && header.len() + 1 + body.len() <= 100 {
         format!("{header} {body}\n")
     } else {
         format!("{header}\n  {}\n", body.replace('\n', "\n  "))
@@ -254,7 +239,6 @@ fn validate_module(module: &str) -> Result<String> {
     })
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 enum Kind {
     Leaf(&'static str),
     Witness(usize),
@@ -265,43 +249,40 @@ enum Kind {
 }
 
 impl Kind {
-    fn kids(&self) -> [Option<usize>; 2] {
-        match *self {
+    fn kids(&self) -> impl Iterator<Item = usize> {
+        let pair = match *self {
             Self::Unary(_, c) => [Some(c), None],
             Self::Binary(_, l, r) => [l, r],
             _ => [None, None],
-        }
+        };
+        pair.into_iter().flatten()
     }
 
-    fn untyped(&self, map: &[usize]) -> Self {
-        match self {
-            Self::Witness(_) => Self::Witness(0),
-            Self::Unary(op, c) => Self::Unary(op, map[*c]),
-            Self::Binary(op, l, r) => Self::Binary(op, l.map(|c| map[c]), r.map(|c| map[c])),
-            other => other.clone(),
-        }
-    }
-
-    fn weight(&self, eff: &[usize], word_weight: bool) -> usize {
+    fn weight(&self, mut eff: impl FnMut(usize) -> usize, skel: bool) -> usize {
         match *self {
-            Self::Word(n, _) if word_weight => 1usize << n.min(5).saturating_sub(1),
-            Self::Unary(_, c) => 1 + eff[c],
-            Self::Binary(_, l, r) => 1 + l.map_or(1, |c| eff[c]) + r.map_or(1, |c| eff[c]),
+            Self::Word(n, _) if skel && n >= 7 => 24,
+            Self::Unary(_, c) => 1 + eff(c),
+            Self::Binary(_, l, r) => 1 + l.map_or(1, &mut eff) + r.map_or(1, eff),
             _ => 1,
         }
     }
 
-    fn fmt(&self, exprs: &[String], wit: impl FnOnce(usize) -> String, comp_head: &str) -> String {
+    fn fmt<'a>(
+        &self,
+        mut arg: impl FnMut(usize) -> &'a str,
+        wit: impl FnOnce(usize) -> String,
+        comp_head: &str,
+    ) -> String {
         match self {
             Self::Leaf(s) => (*s).into(),
             Self::Witness(idx) => wit(*idx),
             Self::Word(n, lit) => format!(".word {n} {lit}"),
             Self::Jet(j) => format!(".jet {}", paren(j)),
-            Self::Unary(op, c) => format!("{op} {}", paren(&exprs[*c])),
+            Self::Unary(op, c) => format!("{op} {}", paren(arg(*c))),
             Self::Binary(op, l, r) => {
                 let head = if *op == ".comp" { comp_head } else { op };
-                let ls = l.map_or(".fail .zero .zero", |c| exprs[c].as_str());
-                let rs = r.map_or(".fail .zero .zero", |c| exprs[c].as_str());
+                let ls = l.map_or(".fail .zero .zero", &mut arg);
+                let rs = r.map_or(".fail .zero .zero", arg);
                 join_bin(head, ls, rs)
             }
         }
@@ -315,150 +296,157 @@ struct Node {
     tgt: Arc<Final>,
 }
 
-#[derive(Default)]
-struct Stats {
-    nodes: usize,
-    witnesses: usize,
-    hidden: usize,
-    fails: usize,
-    jets: BTreeSet<String>,
-}
-
-fn build_dag(root: &CommitNode) -> Result<(Vec<Node>, Stats)> {
+fn build_dag(root: &CommitNode) -> Result<(Vec<Node>, String)> {
     if !root.arrow().source.is_unit() || !root.arrow().target.is_unit() {
         return Err("root arrow must be 1 ⊢ 1".into());
     }
     let zero_fail = Cmr::fail(FailEntropy::ZERO);
-    let (mut nodes, mut stats) = (Vec::new(), Stats::default());
+    let (mut nodes, mut wits, mut hidden, mut fails) = (Vec::new(), 0, 0, 0);
+    let mut jets = BTreeSet::new();
     for item in root.post_order_iter::<InternalSharing>() {
         let node = item.node;
-        let single = || item.left_index.or(item.right_index).unwrap();
         let kind = match node.inner() {
             Iden => Kind::Leaf(".iden"),
             Unit => Kind::Leaf(".unit"),
-            InjL(_) => Kind::Unary(".injl", single()),
-            InjR(_) => Kind::Unary(".injr", single()),
-            Take(_) => Kind::Unary(".take", single()),
-            Drop(_) => Kind::Unary(".drop", single()),
+            InjL(_) => Kind::Unary(".injl", item.left_index.unwrap()),
+            InjR(_) => Kind::Unary(".injr", item.left_index.unwrap()),
+            Take(_) => Kind::Unary(".take", item.left_index.unwrap()),
+            Drop(_) => Kind::Unary(".drop", item.left_index.unwrap()),
             Comp(..) => Kind::Binary(".comp", item.left_index, item.right_index),
             Pair(..) => Kind::Binary(".pair", item.left_index, item.right_index),
             Case(..) => Kind::Binary(".case", item.left_index, item.right_index),
             Disconnect(..) => return Err("unsupported disconnect".into()),
-            AssertL(_, h) | AssertR(h, _) => {
-                if *h != zero_fail {
-                    return Err(format!("opaque hidden CMR {h}").into());
-                }
-                stats.hidden += 1;
-                stats.fails += 1;
-                let (l, r) = if matches!(node.inner(), AssertL(..)) {
-                    (Some(single()), None)
-                } else {
-                    (None, Some(single()))
-                };
-                Kind::Binary(".case", l, r)
+            // Zero-entropy assertions share their CMR with `.case` against `.fail .zero .zero`.
+            AssertL(_, h) | AssertR(h, _) if *h != zero_fail => {
+                return Err(format!("opaque hidden CMR {h}").into());
+            }
+            AssertL(..) => {
+                (hidden, fails) = (hidden + 1, fails + 1);
+                Kind::Binary(".case", Some(item.left_index.unwrap()), None)
+            }
+            AssertR(..) => {
+                (hidden, fails) = (hidden + 1, fails + 1);
+                Kind::Binary(".case", None, Some(item.left_index.unwrap()))
             }
             Fail(e) if *e != FailEntropy::ZERO => return Err("non-zero fail entropy".into()),
             Fail(_) => {
-                stats.fails += 1;
+                fails += 1;
                 Kind::Leaf(".fail .zero .zero")
             }
             Witness(_) => {
-                stats.witnesses += 1;
-                Kind::Witness(stats.witnesses - 1)
+                wits += 1;
+                Kind::Witness(wits - 1)
             }
             Jet(j) => {
                 let name = j.to_string();
                 let expr = jet(&name)?;
-                stats.jets.insert(name);
+                jets.insert(name);
                 Kind::Jet(expr)
             }
             Word(w) => Kind::Word(w.n(), w.to_string()),
         };
+        let a = node.arrow();
         nodes.push(Node {
             kind,
             cmr: node.cmr(),
-            src: node.arrow().source.clone(),
-            tgt: node.arrow().target.clone(),
+            src: a.source.clone(),
+            tgt: a.target.clone(),
         });
     }
-    stats.nodes = nodes.len();
+    let jets = jets.into_iter().collect::<Vec<_>>().join(",");
+    let stats = format!(
+        "cmr={} nodes={} witnesses={wits} hidden_edges={hidden} fail_sites={fails} jets={jets}",
+        root.cmr(),
+        nodes.len()
+    );
     Ok((nodes, stats))
 }
 
-fn ref_counts<'a>(kinds: impl IntoIterator<Item = &'a Kind>, len: usize) -> Vec<usize> {
-    let mut rc = vec![0; len];
-    for k in kinds {
-        for c in k.kids().into_iter().flatten() {
-            rc[c] += 1;
+fn cmr_proof(name: &str, has_word: bool, deps: &BTreeSet<usize>) -> String {
+    let mut s = format!("by simp only [{name}, Skel.cmr");
+    if has_word {
+        s.push_str(", wordCmr_eq_fast");
+    }
+    for d in deps {
+        let _ = write!(s, ", cmr_s{d}");
+    }
+    s + "]; decide +kernel"
+}
+
+#[derive(Default)]
+struct SkelNode {
+    eff: usize,
+    has_word: bool,
+    expr: String,
+    deps: BTreeSet<usize>,
+}
+
+// Erase types and witnesses by merging equal-CMR subtrees; hoist shared/large nodes and wide
+// words into `s{k}` definitions with standalone `cmr_s{k}` proofs to bound `decide +kernel`.
+fn emit_skel(nodes: &[Node], ns: &str) -> (String, Vec<String>) {
+    let n = nodes.len();
+    let (mut by_cmr, mut canon) = (HashMap::new(), Vec::with_capacity(n));
+    let mut rc = vec![0; n];
+    for (i, node) in nodes.iter().enumerate() {
+        let u = *by_cmr.entry(node.cmr).or_insert(i);
+        canon.push(u);
+        if u == i {
+            node.kind.kids().for_each(|c| rc[canon[c]] += 1);
         }
     }
-    rc
-}
-
-fn cmr_proof(name: &str, has_word: bool, deps: &BTreeSet<usize>) -> String {
-    let mut args = vec![name.to_owned(), "Skel.cmr".to_owned()];
-    if has_word {
-        args.push("wordCmr_eq_fast".to_owned());
-    }
-    args.extend(deps.iter().map(|d| format!("cmr_s{d}")));
-    format!("by simp only [{}]; decide +kernel", args.join(", "))
-}
-
-fn emit_skel(nodes: &[Node], ns: &str) -> (String, Vec<String>) {
-    let (mut dedup, mut kinds, mut cmrs) = (HashMap::new(), Vec::new(), Vec::new());
-    let mut of = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let uk = node.kind.untyped(&of);
-        let id = *dedup.entry(uk.clone()).or_insert_with(|| {
-            kinds.push(uk);
-            cmrs.push(node.cmr);
-            kinds.len() - 1
-        });
-        of.push(id);
-    }
-    let (m, root) = (kinds.len(), *of.last().unwrap());
-    let rc = ref_counts(&kinds, m);
-    let (mut eff, mut exprs) = (vec![0; m], vec![String::new(); m]);
-    let (mut deps, mut has_word) = (vec![BTreeSet::new(); m], vec![false; m]);
+    let root = canon[n - 1];
+    let mut state: Vec<SkelNode> = Vec::with_capacity(n);
     let mut out =
         format!("import Simplicity2Lean\nopen Simplicity Simplicity2Lean\nnamespace {ns}\n\n");
+    let mut proofs = String::new();
     let mut next_id = 0usize;
-    for u in 0..m {
-        let w = kinds[u].weight(&eff, true);
-        let body = kinds[u].fmt(&exprs, |_| ".witness".into(), ".comp");
-        let (mut d, mut hw) = (BTreeSet::new(), matches!(kinds[u], Kind::Word(..)));
-        for c in kinds[u].kids().into_iter().flatten() {
-            d.extend(&deps[c]);
-            hw |= has_word[c];
+    for (i, node) in nodes.iter().enumerate() {
+        if canon[i] != i {
+            state.push(SkelNode::default());
+            continue;
         }
-        let big_word = matches!(kinds[u], Kind::Word(n, _) if n >= 5);
-        if u != root && (big_word || (rc[u] >= 2 && w >= 4) || w >= 24) {
-            let k = next_id;
+        let (mut eff, mut expr) = (
+            node.kind.weight(|c| state[canon[c]].eff, true),
+            node.kind
+                .fmt(|c| &state[canon[c]].expr, |_| ".witness".into(), ".comp"),
+        );
+        let (mut deps, mut has_word) = (BTreeSet::new(), matches!(node.kind, Kind::Word(..)));
+        for u in node.kind.kids().map(|c| canon[c]) {
+            deps.extend(&state[u].deps);
+            has_word |= state[u].has_word;
+        }
+        if i != root && ((rc[i] >= 2 && eff >= 8) || eff >= 24) {
+            let (k, name) = (next_id, format!("s{next_id}"));
             next_id += 1;
-            let (name, proof) = (format!("s{k}"), cmr_proof(&format!("s{k}"), hw, &d));
-            out += &fmt_def(&format!("def {name} : Skel ElementsJet :="), &body);
-            out += &format!(
-                "private theorem cmr_{name} : {name}.cmr ElementsJet.jetRoot = .ofBitVec 0x{}#256 := {proof}\n",
-                cmrs[u]
+            let proof = cmr_proof(&name, has_word, &deps);
+            out += &fmt_def(&format!("def {name} : Skel ElementsJet :="), &expr);
+            let _ = writeln!(
+                proofs,
+                "private theorem cmr_{name} : {name}.cmr ElementsJet.jetRoot = .ofBitVec 0x{}#256 := {proof}",
+                node.cmr
             );
-            exprs[u] = name;
-            deps[u].insert(k);
-            eff[u] = 1;
-        } else {
-            (exprs[u], deps[u], has_word[u], eff[u]) = (body, d, hw, w);
+            (eff, has_word, expr, deps) = (1, false, name, BTreeSet::from([k]));
         }
+        state.push(SkelNode {
+            eff,
+            has_word,
+            expr,
+            deps,
+        });
     }
-    if next_id > 0 {
-        out.push('\n');
+    if !proofs.is_empty() {
+        let _ = writeln!(out, "\n{proofs}");
     }
-    let root_cmr = hash(cmrs[root].to_byte_array());
-    let proof = cmr_proof("skel", has_word[root], &deps[root]);
-    out += &format!("def cmr : Simplicity.Hash256 := {root_cmr}\n");
-    out += &fmt_def("def skel : Skel ElementsJet :=", &exprs[root]);
-    out +=
-        &format!("theorem skel_cmr : skel.cmr ElementsJet.jetRoot = cmr := {proof}\n\nend {ns}\n");
+    let root_cmr = hash(nodes[root].cmr.to_byte_array());
+    let proof = cmr_proof("skel", state[root].has_word, &state[root].deps);
+    let _ = writeln!(out, "def cmr : Simplicity.Hash256 := {root_cmr}");
+    out += &fmt_def("def skel : Skel ElementsJet :=", &state[root].expr);
+    let _ = writeln!(
+        out,
+        "theorem skel_cmr : skel.cmr ElementsJet.jetRoot = cmr := {proof}\n\nend {ns}"
+    );
     let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    (out, of.iter().map(|&u| flat(&exprs[u])).collect())
+    (out, canon.iter().map(|&u| flat(&state[u].expr)).collect())
 }
 
 #[derive(Default)]
@@ -486,28 +474,15 @@ impl TyTable {
     }
 
     fn emit_abbrevs(&mut self, out: &mut String) {
-        let start = self.names.len();
         for t in std::mem::take(&mut self.order) {
             if self.rc[&t.tmr()] >= 2 {
                 let name = format!("a{}", self.names.len());
-                *out += &format!("private abbrev {name} : Ty := {}\n", self.fmt_raw(&t));
+                *out += &fmt_def(&format!("private abbrev {name} : Ty :="), &self.fmt(&t));
                 self.names.insert(t.tmr(), name);
             }
         }
-        if self.names.len() > start {
+        if !self.names.is_empty() {
             out.push('\n');
-        }
-    }
-
-    fn fmt_raw(&self, t: &Final) -> String {
-        match t.bound() {
-            CompleteBound::Unit => ".unit".into(),
-            CompleteBound::Sum(a, b) => {
-                format!(".sum {} {}", paren(&self.fmt(a)), paren(&self.fmt(b)))
-            }
-            CompleteBound::Product(a, b) => {
-                format!(".prod {} {}", paren(&self.fmt(a)), paren(&self.fmt(b)))
-            }
         }
     }
 
@@ -515,10 +490,14 @@ impl TyTable {
         if let Some(n) = t.as_word() {
             return format!(".word {n}");
         }
-        self.names
-            .get(&t.tmr())
-            .cloned()
-            .unwrap_or_else(|| self.fmt_raw(t))
+        if let Some(name) = self.names.get(&t.tmr()) {
+            return name.clone();
+        }
+        match t.bound() {
+            CompleteBound::Unit => ".unit".into(),
+            CompleteBound::Sum(a, b) => join_bin(".sum", &self.fmt(a), &self.fmt(b)),
+            CompleteBound::Product(a, b) => join_bin(".prod", &self.fmt(a), &self.fmt(b)),
+        }
     }
 }
 
@@ -526,61 +505,76 @@ fn agree_proof(deps: &BTreeSet<(usize, bool)>) -> String {
     if deps.is_empty() {
         return "by repeat constructor".into();
     }
-    let arms: Vec<_> = deps
-        .iter()
-        .map(|&(k, w)| format!("exact agree_t{k}{}", if w { " w" } else { "" }))
-        .collect();
-    format!("by repeat first | {} | constructor", arms.join(" | "))
+    let mut s = String::from("by repeat first");
+    for &(k, w) in deps {
+        let _ = write!(s, " | exact agree_t{k}{}", if w { " w" } else { "" });
+    }
+    s + " | constructor"
+}
+
+struct LivePlan<'a> {
+    eff: usize,
+    cut: bool,
+    uses_w: bool,
+    kt: bool,
+    comp_mid: Option<&'a Final>,
+}
+
+struct Rendered {
+    expr: String,
+    deps: BTreeSet<(usize, bool)>,
 }
 
 fn emit_live(nodes: &[Node], skel_refs: &[String], module: &str, ns: &str) -> String {
     let (n, root) = (nodes.len(), nodes.len() - 1);
-    let rc = ref_counts(nodes.iter().map(|node| &node.kind), n);
-    let (mut eff, mut cut, mut uses_w) = (vec![0; n], vec![false; n], vec![false; n]);
-    let (mut kt, mut ks, mut comp_ann) = (vec![false; n], vec![false; n], vec![false; n]);
+    let mut rc = vec![0; n];
+    for node in nodes {
+        node.kind.kids().for_each(|c| rc[c] += 1);
+    }
+    let mut plan: Vec<LivePlan<'_>> = Vec::with_capacity(n);
     let mut tys = TyTable::default();
-    for i in 0..n {
-        let k = &nodes[i].kind;
-        let size = k.weight(&eff, false);
-        cut[i] = i != root && rc[i] >= 2 && size >= 4;
-        eff[i] = if cut[i] { 1 } else { size };
-        uses_w[i] =
-            matches!(k, Kind::Witness(_)) || k.kids().into_iter().flatten().any(|c| uses_w[c]);
-        let fixed = |j: usize| cut[j] || matches!(nodes[j].kind, Kind::Word(..) | Kind::Jet(_));
-        if let Kind::Binary(".comp", Some(l), Some(r)) = *k {
-            comp_ann[i] = !(kt[l] || ks[r]);
-            if comp_ann[i] {
-                tys.visit(&nodes[l].tgt);
+    for (i, node) in nodes.iter().enumerate() {
+        let k = &node.kind;
+        let size = k.weight(|c| plan[c].eff, false);
+        let cut = i != root && rc[i] >= 2 && size >= 8;
+        let uses_w = matches!(k, Kind::Witness(_)) || k.kids().any(|c| plan[c].uses_w);
+        let fixed =
+            |j: usize| plan[j].cut || matches!(nodes[j].kind, Kind::Word(..) | Kind::Jet(_));
+        // Lean elaborates `.comp l r` left-to-right; annotate `B` whenever neither `l`
+        // (from its source) nor a fixed-type `r` pins the middle type.
+        let comp_mid = match *k {
+            Kind::Binary(".comp", Some(l), Some(r)) if !plan[l].kt && !fixed(r) => {
+                Some(nodes[l].tgt.as_ref())
             }
-        }
-        kt[i] = cut[i]
+            _ => None,
+        };
+        let kt = cut
             || match *k {
                 Kind::Leaf(".iden" | ".unit") | Kind::Word(..) | Kind::Jet(_) => true,
-                Kind::Unary(".take" | ".drop", c) => kt[c],
-                Kind::Binary(".pair", Some(l), Some(r)) => kt[l] && kt[r],
-                Kind::Binary(".case", l, r) => l.is_some_and(|c| kt[c]) || r.is_some_and(|c| kt[c]),
-                Kind::Binary(".comp", Some(l), Some(r)) => {
-                    ((comp_ann[i] || kt[l]) && kt[r]) || fixed(r)
+                Kind::Unary(".take" | ".drop", c) => plan[c].kt,
+                Kind::Binary(".pair", Some(l), Some(r)) => plan[l].kt && plan[r].kt,
+                Kind::Binary(".case", l, r) => {
+                    l.is_some_and(|c| plan[c].kt) || r.is_some_and(|c| plan[c].kt)
                 }
+                Kind::Binary(".comp", _, Some(r)) => plan[r].kt,
                 _ => false,
             };
-        ks[i] = cut[i]
-            || match *k {
-                Kind::Leaf(".iden") | Kind::Word(..) | Kind::Jet(_) => true,
-                Kind::Unary(".injl" | ".injr", c) => ks[c],
-                Kind::Binary(".pair", Some(l), Some(r)) => ks[l] || ks[r],
-                Kind::Binary(".comp", Some(l), Some(r)) => {
-                    ((comp_ann[i] || ks[r]) && ks[l]) || fixed(l)
-                }
-                _ => false,
-            };
-        if matches!(k, Kind::Witness(_)) {
-            tys.visit(&nodes[i].tgt);
+        if let Some(mid) = comp_mid {
+            tys.visit(mid);
         }
-        if cut[i] {
-            tys.visit(&nodes[i].src);
-            tys.visit(&nodes[i].tgt);
+        if cut {
+            tys.visit(&node.src);
         }
+        if cut || matches!(k, Kind::Witness(_)) {
+            tys.visit(&node.tgt);
+        }
+        plan.push(LivePlan {
+            eff: if cut { 1 } else { size },
+            cut,
+            uses_w,
+            kt,
+            comp_mid,
+        });
     }
 
     let mut out =
@@ -589,340 +583,76 @@ fn emit_live(nodes: &[Node], skel_refs: &[String], module: &str, ns: &str) -> St
     out += "structure Witness where\n";
     for node in nodes {
         if let Kind::Witness(idx) = node.kind {
-            out += &format!("  w{idx} : ({} : Ty).Sem\n", tys.fmt(&node.tgt));
+            let ty = tys.fmt(&node.tgt).replace('\n', "\n    ");
+            let _ = writeln!(out, "  w{idx} : ({ty} : Ty).Sem");
         }
     }
     out.push('\n');
 
-    let (mut exprs, mut deps, mut next_id) = (vec![String::new(); n], vec![BTreeSet::new(); n], 0);
-    for i in 0..n {
-        let comp_head = match nodes[i].kind {
-            Kind::Binary(".comp", Some(l), _) if comp_ann[i] => {
-                format!(".comp (B := {})", tys.fmt(&nodes[l].tgt))
-            }
-            _ => ".comp".into(),
+    let mut rendered: Vec<Rendered> = Vec::with_capacity(n);
+    let mut next_id = 0usize;
+    for (i, (node, p)) in nodes.iter().zip(&plan).enumerate() {
+        let comp_head = match p.comp_mid {
+            Some(mid) => format!(".comp (B := {})", tys.fmt(mid)),
+            None => ".comp".into(),
         };
-        let body = nodes[i]
-            .kind
-            .fmt(&exprs, |idx| format!(".witness w.w{idx}"), &comp_head);
-        let mut d = BTreeSet::new();
-        for c in nodes[i].kind.kids().into_iter().flatten() {
-            d.extend(&deps[c]);
-        }
-        if cut[i] {
+        let mut expr = node.kind.fmt(
+            |c| &rendered[c].expr,
+            |idx| format!(".witness w.w{idx}"),
+            &comp_head,
+        );
+        let mut deps = BTreeSet::new();
+        node.kind
+            .kids()
+            .for_each(|c| deps.extend(&rendered[c].deps));
+        if p.cut {
             let k = next_id;
             next_id += 1;
-            let (src, tgt) = (
-                paren(&tys.fmt(&nodes[i].src)),
-                paren(&tys.fmt(&nodes[i].tgt)),
-            );
-            let (param, call) = if uses_w[i] {
+            let src = paren(&tys.fmt(&node.src)).replace('\n', "\n  ");
+            let tgt = paren(&tys.fmt(&node.tgt)).replace('\n', "\n  ");
+            let (param, call) = if p.uses_w {
                 (" (w : Witness)", format!("t{k} w"))
             } else {
                 ("", format!("t{k}"))
             };
             out += &fmt_def(
                 &format!("private def t{k}{param} : Term ElementsJet {src} {tgt} :="),
-                &body,
+                &expr,
             );
-            out += &format!(
-                "private theorem agree_t{k}{param} : Agree ElementsJet.jetRoot {} {} := {}\n",
+            let _ = writeln!(
+                out,
+                "private theorem agree_t{k}{param} : Agree ElementsJet.jetRoot {} {} := {}",
                 paren(&skel_refs[i]),
                 paren(&call),
-                agree_proof(&d)
+                agree_proof(&deps)
             );
-            exprs[i] = call;
-            deps[i].insert((k, uses_w[i]));
-        } else {
-            (exprs[i], deps[i]) = (body, d);
+            (expr, deps) = (call, BTreeSet::from([(k, p.uses_w)]));
         }
+        rendered.push(Rendered { expr, deps });
     }
     if next_id > 0 {
         out.push('\n');
     }
-    let binder = if uses_w[root] { "w" } else { "_w" };
+    let binder = if plan[root].uses_w { "w" } else { "_w" };
     out += &fmt_def(
         &format!("def prog ({binder} : Witness) : Term ElementsJet .unit .unit :="),
-        &exprs[root],
+        &rendered[root].expr,
     );
-    out += &format!(
-        "theorem prog_agree (w : Witness) : Agree ElementsJet.jetRoot skel (prog w) := {}\n\nend {ns}\n",
-        agree_proof(&deps[root])
+    let _ = writeln!(
+        out,
+        "theorem prog_agree (w : Witness) : Agree ElementsJet.jetRoot skel (prog w) := {}\n\nend {ns}",
+        agree_proof(&rendered[root].deps)
     );
     out
 }
 
 fn extract(root: &CommitNode, module: &str) -> Result<(String, String, String)> {
     let ns = validate_module(module)?;
-    let (nodes, stats) = build_dag(root)?;
+    let (nodes, summary) = build_dag(root)?;
     let (skel, skel_refs) = emit_skel(&nodes, &ns);
     let live = emit_live(&nodes, &skel_refs, module, &ns);
-    let jets = stats.jets.into_iter().collect::<Vec<_>>().join(",");
-    let summary = format!(
-        "cmr={} nodes={} witnesses={} hidden_edges={} fail_sites={} jets={jets}",
-        root.cmr(),
-        stats.nodes,
-        stats.witnesses,
-        stats.hidden,
-        stats.fails
-    );
     Ok((skel, live, summary))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use simplicity::jet::Jet;
-    use simplicity::node::{CoreConstructible, DisconnectConstructible, WitnessConstructible};
-    use simplicity::{types::Context, ConstructNode};
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    type N<'a> = Arc<ConstructNode<'a>>;
-    const P2PK: &str = "1JtLzfMz987l3WKtAxSudDhYOBTf5tlucUbKz5QK2LfAvMAjgMAqcUbGAgA=";
-    const CMR: &str = "1abc423d746ee0fff5bb8ad259bec3b89d319f08a425d6b8092e9c1c5ec7d465";
-
-    fn check_lean(code: &str) -> Result<()> {
-        if !Path::new("lean/lakefile.toml").exists() {
-            return Ok(());
-        }
-        let mut child = Command::new("lake")
-            .current_dir("lean")
-            .args(["env", "lean", "-DwarningAsError=true", "--stdin"])
-            .stdin(Stdio::piped())
-            .spawn()?;
-        child.stdin.take().unwrap().write_all(code.as_bytes())?;
-        assert!(child.wait()?.success());
-        Ok(())
-    }
-
-    fn build(f: impl for<'a> FnOnce(&Context<'a>) -> N<'a>) -> Arc<CommitNode> {
-        Context::with_context(|ctx| {
-            let root = f(&ctx).finalize_types().unwrap();
-            decode(&STANDARD.encode(root.to_vec_without_witness())).unwrap()
-        })
-    }
-
-    fn assert_refused(root: &CommitNode, reason: &str) {
-        let err = extract(root, "Test").unwrap_err().to_string();
-        assert!(err.contains(reason), "expected {reason:?} in {err:?}");
-    }
-
-    #[test]
-    fn elements_catalog() -> Result<()> {
-        if !Path::new("lean/lakefile.toml").exists() {
-            return Ok(());
-        }
-        let mut lean = String::from("import SimplicityCore.Spec.Jets.Elements\nopen Simplicity\n");
-        let mut accepted = BTreeSet::new();
-        for j in Elements::ALL {
-            let name = j.to_string();
-            if matches!(
-                j,
-                Elements::BrokenDoNotUseCheckLockDistance
-                    | Elements::BrokenDoNotUseCheckLockDuration
-                    | Elements::BrokenDoNotUseTxLockDistance
-                    | Elements::BrokenDoNotUseTxLockDuration
-            ) {
-                assert!(jet(&name).unwrap_err().to_string().contains(&name));
-                continue;
-            }
-            let (expr, root) = (jet(&name)?, hash(j.cmr().to_byte_array()));
-            lean += &format!(
-                "-- {name}\nexample : ElementsJet.cmr ({expr}) = {root} := by decide +kernel\n"
-            );
-            assert!(accepted.insert(expr), "duplicate jet {name}");
-        }
-        assert_eq!((Elements::ALL.len(), accepted.len()), (471, 467));
-        let ok = Command::new("lake")
-            .current_dir("lean")
-            .args(["build", "--wfail", "SimplicityCore.Spec.Jets.Elements"])
-            .status()?
-            .success();
-        assert!(ok);
-        check_lean(&lean)
-    }
-
-    #[test]
-    fn p2pk_canonical_cmr_and_output() -> Result<()> {
-        let root = decode(P2PK)?;
-        let block = decode(&format!("Program:\r\n{P2PK}\r\nCMR:\r\n{CMR}\r\n"))?;
-        assert_eq!(
-            (root.cmr().to_string(), block.cmr()),
-            (CMR.into(), root.cmr())
-        );
-        let (skel, live, stats) = extract(&root, "Examples.P2PK")?;
-        assert_eq!(
-            stats,
-            format!("cmr={CMR} nodes=10 witnesses=1 hidden_edges=0 fail_sites=0 jets=bip_0340_verify,sig_all_hash")
-        );
-        let expected_cmr = "def cmr : Simplicity.Hash256 := Simplicity.Hash256.mk\n  \
-            (BitVec.ofNat (nat_lit 32) (nat_lit 448545341)) (BitVec.ofNat (nat_lit 32) (nat_lit 1953423615))\n  \
-            (BitVec.ofNat (nat_lit 32) (nat_lit 4122708690)) (BitVec.ofNat (nat_lit 32) (nat_lit 1505674168))\n  \
-            (BitVec.ofNat (nat_lit 32) (nat_lit 2637274888)) (BitVec.ofNat (nat_lit 32) (nat_lit 2753943224))\n  \
-            (BitVec.ofNat (nat_lit 32) (nat_lit 154049564)) (BitVec.ofNat (nat_lit 32) (nat_lit 1590154341))";
-        assert!(skel.contains(expected_cmr) && skel.contains("wordCmr_eq_fast"));
-        assert!(
-            live.starts_with("import Examples.P2PK.Skel\n")
-                && live.contains("w0 : (.word 9 : Ty).Sem")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn shares_shared_types_only() {
-        let mut t = Final::unit();
-        for _ in 0..32 {
-            t = Final::product(t.clone(), t);
-        }
-        let mut tys = TyTable::default();
-        tys.visit(&t);
-        let mut out = String::new();
-        tys.emit_abbrevs(&mut out);
-        assert_eq!(
-            (out.trim().lines().count(), tys.fmt(&t)),
-            (31, ".prod a30 a30".into())
-        );
-    }
-
-    #[test]
-    fn invalid_input_and_module() {
-        for data in [
-            "",
-            "!!!",
-            "{\"program\":\"AA==\"}",
-            "Program:\n",
-            "Program:\nAA==",
-            &format!("Program:\n{P2PK}\nProgram:\n{P2PK}\n"),
-            &format!("Program:\n{P2PK}\nCMR:\n{}", "0".repeat(64)),
-            &format!("CMR:\n{CMR}\n"),
-        ] {
-            assert!(decode(data).is_err(), "{data}");
-        }
-        assert!(decode("{\"program\":\"AA==\"}")
-            .unwrap_err()
-            .to_string()
-            .contains("not JSON"));
-        let root = decode(P2PK).unwrap();
-        for m in [
-            "",
-            "A.",
-            ".B",
-            "A..B",
-            "A.B-C",
-            "8foo",
-            "X.0",
-            "X\nend X",
-            "_",
-            "Simplicity2Lean.Foo",
-            "SimplicityCore.Spec",
-            "Init.Foo",
-        ] {
-            assert!(extract(&root, m).is_err(), "{m}");
-        }
-    }
-
-    #[test]
-    fn non_unit_arrow() {
-        Context::with_context(|ctx| {
-            for node in [N::injl(&N::unit(&ctx)), N::take(&N::unit(&ctx))] {
-                let root = node.finalize_types_non_program().unwrap();
-                assert_refused(&root, "1 ⊢ 1");
-                assert!(decode(&STANDARD.encode(root.to_vec_without_witness())).is_err());
-            }
-        });
-    }
-
-    #[test]
-    fn disconnect() {
-        let root = build(|ctx| {
-            let disc = N::disconnect(&N::iden(ctx), &None).unwrap();
-            N::comp(&disc, &N::unit(ctx)).unwrap()
-        });
-        assert_refused(&root, "disconnect");
-    }
-
-    #[test]
-    fn fail_entropy() {
-        assert_refused(
-            &build(|ctx| N::fail(ctx, FailEntropy::from_byte_array([1; 64]))),
-            "entropy",
-        );
-        let (skel, live, stats) =
-            extract(&build(|ctx| N::fail(ctx, FailEntropy::ZERO)), "Test").unwrap();
-        assert!(skel.contains(":= .fail .zero .zero") && live.contains(":= .fail .zero .zero"));
-        assert!(stats.contains("hidden_edges=0 fail_sites=1"));
-    }
-
-    #[test]
-    fn rejects_opaque_hidden_cmr() {
-        for left in [true, false] {
-            let root = build(|ctx| {
-                let u = N::unit(ctx);
-                let b = if left {
-                    N::assertl(&u, Cmr::unit())
-                } else {
-                    N::assertr(Cmr::unit(), &u)
-                }
-                .unwrap();
-                N::comp(&N::witness(ctx, None), &b).unwrap()
-            });
-            assert_refused(&root, "opaque hidden CMR");
-        }
-    }
-
-    #[test]
-    fn extracts_zero_fail_asserts() -> Result<()> {
-        let fail = Cmr::fail(FailEntropy::ZERO);
-        assert_eq!(
-            fail.to_string(),
-            "744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf361317"
-        );
-        for left in [true, false] {
-            let root = build(|ctx| {
-                let u = N::unit(ctx);
-                let b = if left {
-                    N::assertl(&u, fail)
-                } else {
-                    N::assertr(fail, &u)
-                }
-                .unwrap();
-                N::comp(&N::witness(ctx, None), &b).unwrap()
-            });
-            let (skel, live, stats) = extract(&root, "Test")?;
-            assert!(stats.contains("hidden_edges=1 fail_sites=1"));
-            let exp = if left {
-                ".case .unit (.fail .zero .zero)"
-            } else {
-                ".case (.fail .zero .zero) .unit"
-            };
-            assert!(skel.contains(exp) && live.contains(exp) && live.contains(".comp (B := "));
-            check_lean(&format!(
-                "{skel}\n{}",
-                live.trim_start_matches("import Test.Skel\n")
-            ))?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn ambiguous_comp_middle_type_inference() -> Result<()> {
-        let cases = [
-            build(|ctx| N::comp(&N::injl(&N::unit(ctx)), &N::unit(ctx)).unwrap()),
-            build(|ctx| N::comp(&N::fail(ctx, FailEntropy::ZERO), &N::unit(ctx)).unwrap()),
-            build(|ctx| {
-                let inner = N::comp(&N::injl(&N::unit(ctx)), &N::iden(ctx)).unwrap();
-                N::comp(&inner, &N::unit(ctx)).unwrap()
-            }),
-        ];
-        for root in cases {
-            let (skel, live, _) = extract(&root, "Test")?;
-            assert!(live.contains(".comp (B := "), "{live}");
-            check_lean(&format!(
-                "{skel}\n{}",
-                live.trim_start_matches("import Test.Skel\n")
-            ))?;
-        }
-        Ok(())
-    }
-}
+mod tests;
