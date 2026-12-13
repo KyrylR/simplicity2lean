@@ -1,8 +1,4 @@
-Original contributions are licensed under either of
+Original contributions are licensed under the Apache License, Version 2.0 (LICENSES/Apache-2.0.txt) or the MIT License (LICENSES/MIT.txt), at the recipient's choice.
 
-- Apache License, Version 2.0 (LICENSES/Apache-2.0.txt)
-- MIT License (LICENSES/MIT.txt)
-
-at the recipient's choice. Third-party material keeps its original license; the
-verbatim SimplicityHL example inputs under `examples/` originate from
-BlockstreamResearch/SimplicityHL v0.10.0 (MIT License, Copyright (c) 2023 Blockstream).
+Third-party material retains its original license.
+The verbatim SimplicityHL example inputs under `examples/` originate from BlockstreamResearch/SimplicityHL v0.10.0 (MIT License, Copyright (c) 2023 Blockstream).
