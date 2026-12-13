@@ -1,7 +1,7 @@
 use super::*;
 use simplicity::jet::Jet;
 use simplicity::node::{CoreConstructible, DisconnectConstructible, WitnessConstructible};
-use simplicity::{types::Context, ConstructNode};
+use simplicity::{types::Context, ConstructNode, Word as SWord};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -11,32 +11,24 @@ type N<'a> = Arc<ConstructNode<'a>>;
 const P2PK: &str = "1JtLzfMz987l3WKtAxSudDhYOBTf5tlucUbKz5QK2LfAvMAjgMAqcUbGAgA=";
 const CMR: &str = "1abc423d746ee0fff5bb8ad259bec3b89d319f08a425d6b8092e9c1c5ec7d465";
 
-fn ensure_lean_lib() -> Result<()> {
-    static BUILT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let status = Command::new("lake")
-                .current_dir("lean")
-                .args(["build", "--wfail", "Simplicity2Lean"])
-                .status()
-                .map_err(|e| format!("failed to run lake: {e}"))?;
-            status
-                .success()
-                .then_some(())
-                .ok_or_else(|| format!("lake build Simplicity2Lean failed: {status}"))
-        })
-        .clone()
-        .map_err(Into::into)
+fn lake(args: &[&str]) -> Command {
+    let mut cmd = Command::new("lake");
+    cmd.current_dir("lean").args(args);
+    cmd
 }
 
 fn check_lean(code: &str) -> Result<()> {
     if !Path::new("lean/lakefile.toml").exists() {
         return Ok(());
     }
-    ensure_lean_lib()?;
-    let mut child = Command::new("lake")
-        .current_dir("lean")
-        .args(["env", "lean", "-DwarningAsError=true", "--stdin"])
+    static BUILT: OnceLock<bool> = OnceLock::new();
+    let built = *BUILT.get_or_init(|| {
+        lake(&["build", "--wfail", "Simplicity2Lean"])
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    assert!(built, "lake build Simplicity2Lean failed");
+    let mut child = lake(&["env", "lean", "-DwarningAsError=true", "--stdin"])
         .stdin(Stdio::piped())
         .spawn()?;
     child.stdin.take().unwrap().write_all(code.as_bytes())?;
@@ -45,10 +37,8 @@ fn check_lean(code: &str) -> Result<()> {
 }
 
 fn check_pair(skel: &str, live: &str) -> Result<()> {
-    check_lean(&format!(
-        "{skel}\n{}",
-        live.trim_start_matches("import Test.Skel\n")
-    ))
+    let live = live.trim_start_matches("import Test.Skel\n");
+    check_lean(&format!("{skel}\n{live}"))
 }
 
 fn build(f: impl for<'a> FnOnce(&Context<'a>) -> N<'a>) -> Arc<CommitNode> {
@@ -61,11 +51,11 @@ fn build(f: impl for<'a> FnOnce(&Context<'a>) -> N<'a>) -> Arc<CommitNode> {
 fn assert_prog(left: bool, cmr: Cmr) -> Arc<CommitNode> {
     build(|ctx| {
         let u = N::unit(ctx);
-        let b = if left {
+        let b = (if left {
             N::assertl(&u, cmr)
         } else {
             N::assertr(cmr, &u)
-        }
+        })
         .unwrap();
         N::comp(&N::witness(ctx, None), &b).unwrap()
     })
@@ -78,9 +68,6 @@ fn assert_refused(root: &CommitNode, reason: &str) {
 
 #[test]
 fn elements_catalog() -> Result<()> {
-    if !Path::new("lean/lakefile.toml").exists() {
-        return Ok(());
-    }
     let mut lean = String::from("import SimplicityCore.Spec.Jets.Elements\nopen Simplicity\n");
     let mut accepted = BTreeSet::new();
     for j in Elements::ALL {
@@ -114,11 +101,10 @@ fn p2pk_canonical_cmr_and_output() -> Result<()> {
         (root.cmr().to_string(), block.cmr()),
         (CMR.into(), root.cmr())
     );
-    let (skel, live, stats) = extract(&root, "Examples.P2PK")?;
-    assert_eq!(
-        stats,
-        format!("cmr={CMR} nodes=10 witnesses=1 hidden_edges=0 fail_sites=0 jets=bip_0340_verify,sig_all_hash")
-    );
+    let out = extract(&root, "Examples.P2PK")?;
+    assert_eq!(extract(&root, "Examples.P2PK")?, out);
+    let (skel, live, stats) = out;
+    assert_eq!(stats, format!("cmr={CMR} nodes=10 witnesses=1 hidden_edges=0 fail_sites=0 jets=bip_0340_verify,sig_all_hash"));
     let expected_cmr = "def cmr : Simplicity.Hash256 := Simplicity.Hash256.mk\n  \
         (BitVec.ofNat (nat_lit 32) (nat_lit 448545341)) (BitVec.ofNat (nat_lit 32) (nat_lit 1953423615))\n  \
         (BitVec.ofNat (nat_lit 32) (nat_lit 4122708690)) (BitVec.ofNat (nat_lit 32) (nat_lit 1505674168))\n  \
@@ -137,51 +123,39 @@ fn shares_shared_types_only() {
     for _ in 0..32 {
         t = Final::product(t.clone(), t);
     }
-    let mut tys = TyTable::default();
+    let (mut tys, mut out) = (TyTable::default(), String::new());
     tys.visit(&t);
-    let mut out = String::new();
     tys.emit_abbrevs(&mut out);
     assert_eq!(
-        (out.trim().lines().count(), tys.fmt(&t)),
-        (31, ".prod a30 a30".into())
+        (out.trim().lines().count(), tys.doc(&t).flat()),
+        (31, ".prod a30 a30")
     );
 }
 
 #[test]
 fn invalid_input_and_module() {
-    let dup = format!("Program:\n{P2PK}\nProgram:\n{P2PK}\n");
-    let bad_cmr = format!("Program:\n{P2PK}\nCMR:\n{}", "0".repeat(64));
-    let only_cmr = format!("CMR:\n{CMR}\n");
-    for data in [
+    let (dup, bad_cmr, only_cmr) = (
+        format!("Program:\n{P2PK}\nProgram:\n{P2PK}\n"),
+        format!("Program:\n{P2PK}\nCMR:\n{}", "0".repeat(64)),
+        format!("CMR:\n{CMR}\n"),
+    );
+    let raw = [
         "",
         "!!!",
         "{\"program\":\"AA==\"}",
         "Program:\n",
         "Program:\nAA==",
-        &dup,
-        &bad_cmr,
-        &only_cmr,
-    ] {
+        "Program:\nProgram:\n",
+    ];
+    for data in raw.into_iter().chain([dup.as_str(), &bad_cmr, &only_cmr]) {
         assert!(decode(data).is_err(), "{data}");
     }
-    assert!(decode("{\"program\":\"AA==\"}")
-        .unwrap_err()
-        .to_string()
-        .contains("not JSON"));
+    let err = decode("{\"program\":\"AA==\"}").unwrap_err().to_string();
+    assert!(err.contains("not JSON"));
 
     let root = decode(P2PK).unwrap();
-    let bad_syntax = [
-        "", "A.", ".B", "A..B", "A.B-C", "8foo", "X.0", "X\nend X", "_",
-    ];
-    let reserved = [
-        "Init.Foo",
-        "Std.Foo",
-        "Lean.Foo",
-        "Lake.Foo",
-        "SimplicityCore.Spec",
-        "Simplicity2Lean.Foo",
-    ];
-    for m in bad_syntax.into_iter().chain(reserved) {
+    let bad = "A. .B A..B A.B-C 8foo X.0 _ Init.Foo Std.Foo Lean.Foo Lake.Foo SimplicityCore.Spec Simplicity2Lean.Foo";
+    for m in ["", "X\nend X"].into_iter().chain(bad.split(' ')) {
         assert!(extract(&root, m).is_err(), "{m}");
     }
 }
@@ -199,10 +173,8 @@ fn non_unit_arrow() {
 
 #[test]
 fn disconnect() {
-    let root = build(|ctx| {
-        let disc = N::disconnect(&N::iden(ctx), &None).unwrap();
-        N::comp(&disc, &N::unit(ctx)).unwrap()
-    });
+    let root =
+        build(|ctx| N::comp(&N::disconnect(&N::iden(ctx), &None).unwrap(), &N::unit(ctx)).unwrap());
     assert_refused(&root, "disconnect");
 }
 
@@ -232,14 +204,12 @@ fn extracts_zero_fail_asserts() -> Result<()> {
         fail.to_string(),
         "744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf361317"
     );
-    for left in [true, false] {
+    for (left, exp) in [
+        (true, ".case .unit (.fail .zero .zero)"),
+        (false, ".case (.fail .zero .zero) .unit"),
+    ] {
         let (skel, live, stats) = extract(&assert_prog(left, fail), "Test")?;
         assert!(stats.contains("hidden_edges=1 fail_sites=1"));
-        let exp = if left {
-            ".case .unit (.fail .zero .zero)"
-        } else {
-            ".case (.fail .zero .zero) .unit"
-        };
         assert!(skel.contains(exp) && live.contains(exp) && live.contains(".comp (B := "));
         check_pair(&skel, &live)?;
     }
@@ -265,39 +235,56 @@ fn ambiguous_comp_middle_type_inference() -> Result<()> {
 }
 
 #[test]
+fn layout_width_and_inline_word_lemma() -> Result<()> {
+    let small = build(|ctx| N::comp(&N::const_word(ctx, SWord::u8(0x2a)), &N::unit(ctx)).unwrap());
+    let (skel, live, _) = extract(&small, "Test")?;
+    assert!(skel.contains("namespace «Test»\n\nprivate theorem cmr_w0 :"));
+    assert!(!skel.contains("def s0") && !skel.contains("\n\n\n"));
+    assert!(skel.contains("simp only [skel, Skel.cmr, cmr_w0]; decide +kernel"));
+    assert!(skel.lines().chain(live.lines()).all(|l| l.len() <= 108));
+    check_pair(&skel, &live)?;
+
+    let deep = build(|ctx| {
+        let mut t = N::pair(&N::const_word(ctx, SWord::u32(0x1234_5678)), &N::unit(ctx)).unwrap();
+        for _ in 0..6 {
+            let p = N::pair(&t, &N::unit(ctx)).unwrap();
+            t = N::comp(&p, &N::take(&N::iden(ctx))).unwrap();
+        }
+        let u = N::injl(&N::pair(&t, &N::const_word(ctx, SWord::u256([0xab; 32]))).unwrap());
+        N::comp(&u, &N::unit(ctx)).unwrap()
+    });
+    let (skel, live, _) = extract(&deep, "Test")?;
+    assert!(skel.lines().chain(live.lines()).all(|l| l.len() <= 108));
+    check_pair(&skel, &live)
+}
+
+#[test]
 fn write_outputs_rollback() -> Result<()> {
     let dir = env::temp_dir().join(format!("simplicity2lean-rollback-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let (s_out, l_out) = (dir.join("Skel.lean"), dir.join("Live.lean"));
-    let temps = [
-        dir.join(".Skel.lean.tmp"),
-        dir.join(".Live.lean.tmp"),
-        dir.join(".Skel.lean.bak"),
-    ];
+    let temps = [".Skel.lean.tmp", ".Live.lean.tmp", ".Skel.lean.bak"].map(|f| dir.join(f));
+    let clean = || temps.iter().all(|p| !p.exists());
 
-    write_outputs(&dir, "old skel", "old live")?;
-    assert_eq!(
-        (fs::read_to_string(&s_out)?, fs::read_to_string(&l_out)?),
-        ("old skel".into(), "old live".into())
-    );
-
-    // Failing to commit Live.lean restores the prior Skel.lean and removes staging files.
+    for (s, l) in [("old skel", "old live"), ("v2 skel", "v2 live")] {
+        write_outputs(&dir, s, l)?;
+        assert_eq!(
+            (fs::read_to_string(&s_out)?, fs::read_to_string(&l_out)?),
+            (s.into(), l.into())
+        );
+        assert!(clean());
+    }
     fs::remove_file(&l_out)?;
     fs::create_dir(&l_out)?;
     assert!(write_outputs(&dir, "new skel", "new live").is_err());
-    assert_eq!(fs::read_to_string(&s_out)?, "old skel");
-    assert!(l_out.is_dir() && temps.iter().all(|p| !p.exists()));
-
-    // With no prior Skel.lean, rollback removes the newly placed Skel.lean as well.
+    assert_eq!(fs::read_to_string(&s_out)?, "v2 skel");
+    assert!(l_out.is_dir() && clean());
     fs::remove_file(&s_out)?;
     assert!(write_outputs(&dir, "new skel", "new live").is_err());
-    assert!(!s_out.exists() && l_out.is_dir() && temps.iter().all(|p| !p.exists()));
-
-    // Refuses to overwrite a directory at Skel.lean before touching it.
+    assert!(!s_out.exists() && l_out.is_dir() && clean());
     fs::create_dir(&s_out)?;
     assert!(write_outputs(&dir, "new skel", "new live").is_err());
     assert!(s_out.is_dir());
-
     fs::remove_dir_all(&dir)?;
     Ok(())
 }

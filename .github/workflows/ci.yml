@@ -17,39 +17,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      - name: Install Rust 1.88.0
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.88.0"
           components: rustfmt, clippy
 
-      - name: Install pinned tools
+      - name: Install Elan and Just
         run: |
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          fetch() {
+          fetch_and_unpack() {
             local file="$tmp/$1" url=$2 sha=$3
             shift 3
-            curl -sSfL -o "$file" "$url"
+            curl -sSfL --retry 3 --retry-delay 2 -o "$file" "$url"
             printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
             tar -xzf "$file" -C "$tmp" "$@"
           }
 
-          fetch elan.tar.gz \
+          fetch_and_unpack elan.tar.gz \
             https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz \
             797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
-          "$tmp/elan-init" -y --default-toolchain none
+          "$tmp/elan-init" -y --no-modify-path --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$(cat lean/lean-toolchain)"
 
-          fetch just.tar.gz \
+          fetch_and_unpack just.tar.gz \
             https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz \
             409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e just
           install -Dm 0755 "$tmp/just" "$HOME/.local/bin/just"
 
           printf '%s\n' "$HOME/.elan/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Run checks
+      - name: Run just check
         run: just check

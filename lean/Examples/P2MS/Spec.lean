@@ -6,65 +6,49 @@ open Simplicity Simplicity2Lean Examples.Common
 
 namespace Examples.P2MS
 
-/-- At least `k` positions in `pks` have verified signatures for `env` in `tr`. -/
-private def AtLeast (env : ElementsEnv) (tr : ElementsTrace) : Nat → List Nat → Prop
-  | 0, _ => True
-  | _ + 1, [] => False
-  | k + 1, pk :: pks => (SignedBy pk env tr ∧ AtLeast env tr k pks) ∨ AtLeast env tr (k + 1) pks
+private def bump (n : BitVec 8) (used : Bool) : BitVec 8 := if used then n + 1 else n
 
-private theorem AtLeast.mono {env : ElementsEnv} {tr₁ tr₂ : ElementsTrace} {k : Nat} {pks : List Nat}
-    (sub : tr₁ ⊆ tr₂) : AtLeast env tr₁ k pks → AtLeast env tr₂ k pks := by
-  induction pks generalizing k with
-  | nil => cases k <;> exact id
-  | cons pk pks ih =>
-    cases k with
-    | zero => exact id
-    | succ k => exact Or.imp (And.imp (SignedBy.mono sub) ih) ih
-
-private theorem AtLeast.skip {env : ElementsEnv} {tr : ElementsTrace} {k : Nat} {pk : Nat}
-    {pks : List Nat} (h : AtLeast env tr k pks) : AtLeast env tr k (pk :: pks) := by
-  cases k with | zero => trivial | succ _ => exact .inr h
+private theorem two_of_three : ∀ a b c : Bool,
+    bump (bump (bump 0 a) b) c = 2 → (a ∧ b) ∨ (a ∧ c) ∨ (b ∧ c) := by decide
 
 /-- `s5` implements `checksig_add`: an optional signature either leaves the counter
 unchanged or verifies `pk` and increments the counter by 1. -/
-private theorem wp_add {env : ElementsEnv} (c : Nat) (seen : List Nat) {pk : BitVec 256}
+private theorem wp_add {env : ElementsEnv} {n : BitVec 8} {pk : BitVec 256}
     (opt : UVal) {tr : ElementsTrace} {Q : UVal → ElementsTrace → Prop}
-    (h : AtLeast env tr c seen)
-    (next : ∀ tr' c', c' ≤ c + 1 → AtLeast env tr' c' (pk.toNat :: seen) →
-      Q (toU_word 3 (BitVec.ofNat 8 c')) tr') :
+    (next : ∀ tr' (used : Bool), tr ⊆ tr' → (used = true → SignedBy pk.toNat env tr') →
+      Q (toU (BitWidth.w8.write (bump n used))) tr') :
     wp ElementsJet.jetSem env s5 Q
-      (.pair (toU_word 3 (BitVec.ofNat 8 c)) (.pair (toU_word 8 pk) opt)) tr := by
+      (.pair (toU (BitWidth.w8.write n)) (.pair (toU_word 8 pk) opt)) tr := by
   cases opt with
-  | inl => exact next tr c (Nat.le_succ c) h.skip
+  | inl => exact next tr false (List.Subset.refl _) fun h => nomatch h
   | inr sig =>
-    have hinc : (WordJet.increment .w8).eval false (BitVec.ofNat 8 c, 0, 0, 0) =
-        (CoreJet.ofBit _, BitWidth.w8.write (BitVec.ofNat 8 (c + 1))) :=
-      congrArg (CoreJet.ofBit _, BitWidth.w8.write ·) (by
-        change BitVec.ofNat 8 c + 1#8 + 0#8 = BitVec.ofNat 8 (c + 1)
-        rw [BitVec.add_zero, ← BitVec.ofNat_add])
-    refine wp_checksig fun _ sub₁ signed => jet_wp_word_unary hinc <| jet_wp_skip_verify fun _ sub₂ => ?_
-    have sub := (List.subset_cons_self _ _).trans sub₂
-    exact next _ (c + 1) (Nat.le_refl _) (.inl ⟨signed.mono sub, h.mono (sub₁.trans sub)⟩)
+    refine wp_frame (fun sub h => h.trans sub) (List.Subset.refl tr) <|
+      wp_checksig fun _ signed => jet_wp_word_unary ?_
+    let carry := decide (2 ^ 8 ≤ n.toNat + 1 + 0)
+    refine wp_assert (.scalar (.complement .w1)) (CoreJet.ofBit carry) (!carry)
+      (by cases carry <;> rfl) fun _ sub _ subAll => ?_
+    change Q (toU (BitWidth.w8.write ((n + 1 : BitVec 8) + 0#8))) _; rw [BitVec.add_zero]
+    exact next _ true subAll fun _ => signed.mono ((List.subset_cons_self _ _).trans sub)
   | _ => trivial
 
 theorem certified : ElementsCertified cmr skel Policy :=
-  elements_certified_of_wp skel_cmr fun _ _ _ sigs => by
-    rcases sigs with _ | _ | _ | ⟨s₁, tail⟩ <;> try trivial
-    refine wp_add 0 [] s₁ trivial fun _ c₁ hc₁ h₁ => ?_
-    rcases tail with _ | _ | _ | ⟨s₂, s₃⟩ <;> try trivial
-    refine wp_add c₁ _ s₂ h₁ fun _ c₂ hc₂ h₂ =>
-      wp_add c₂ _ s₃ h₂ fun _ c₃ hc₃ h₃ =>
-      wp_eq .w8 fun _ sub heq => ?_
-    obtain rfl : c₃ = 2 := eq_of_ofNat_eq (by omega) (by decide) heq
-    have h := h₃.mono sub
-    simp only [AtLeast, or_false, and_true, and_false] at h
-    rcases h with ⟨p3, p2 | p1⟩ | ⟨p2, p1⟩
-    · exact .inr (.inr ⟨p2, p3⟩)
-    · exact .inr (.inl ⟨p1, p3⟩)
-    · exact .inl ⟨p1, p2⟩
+  elements_certified_of_wp skel_cmr fun _ _ _ => fun
+    | .pair s₁ tail =>
+      wp_add s₁ fun _ u₁ _ h₁ =>
+      match tail with
+      | .pair s₂ s₃ =>
+        wp_add s₂ fun _ u₂ sub₂ h₂ =>
+        wp_add s₃ fun _ u₃ sub₃ h₃ =>
+        wp_eq .w8 fun _ sub₄ heq =>
+          have sub₂₄ := sub₃.trans sub₄; have sub₁₄ := sub₂.trans sub₂₄
+          match two_of_three u₁ u₂ u₃ heq with
+          | .inl ⟨a, b⟩ => .inl ⟨(h₁ a).mono sub₁₄, (h₂ b).mono sub₂₄⟩
+          | .inr (.inl ⟨a, c⟩) => .inr (.inl ⟨(h₁ a).mono sub₁₄, (h₃ c).mono sub₄⟩)
+          | .inr (.inr ⟨b, c⟩) => .inr (.inr ⟨(h₂ b).mono sub₂₄, (h₃ c).mono sub₄⟩)
+      | .unit | .inl _ | .inr _ => trivial
+    | .unit | .inl _ | .inr _ => trivial
 
-theorem sound : ElementsSound cmr skel Policy :=
-  elements_certified_sound certified
+theorem sound : ElementsSound cmr skel Policy := elements_certified_sound certified
 
 -- BIP-340 with d = 1 and 2, zero auxiliary randomness and (testEnv cmr).sigAllHash.
 private def witness : Witness :=

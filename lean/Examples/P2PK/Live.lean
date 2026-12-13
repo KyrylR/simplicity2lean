@@ -11,6 +11,8 @@ def prog (w : Witness) : Term ElementsJet .unit .unit :=
         (.comp .unit (.jet .sigAllHash)))
       (.witness w.w0))
     (.jet (.core (.curve .bip0340Verify)))
-theorem prog_agree (w : Witness) : Agree ElementsJet.jetRoot skel (prog w) := by repeat constructor
+
+theorem prog_agree (w : Witness) : Agree ElementsJet.jetRoot skel (prog w) := by
+  repeat constructor
 
 end Examples.P2PK

@@ -14,12 +14,12 @@ private theorem wp_distance {tr : ElementsTrace}
     (next : ∀ tr', RelativeBlockLock 25920 env → Q .unit tr') :
     wp ElementsJet.jetSem env s2 Q (toU_word 4 25920) tr :=
   jet_wp_unit rfl <| wp_le .w32 fun _ version => jet_wp_map fun cur hcur => by
-    rw [toU_ofU32]
-    refine jet_wp_word_unary rfl ?_
+    refine jet_wp_word_unary ?_
     dsimp only [WordJet.eval]
     split; · trivial
+    next enabled =>
     split; · trivial
-    rename_i enabled blocks
+    next blocks =>
     exact wp_le .w16 fun tr' h =>
       next tr' ⟨version, cur, hcur, Nat.lt_of_not_ge enabled, Bool.eq_false_iff.mpr blocks, h⟩
 
@@ -27,43 +27,41 @@ private theorem wp_distance {tr : ElementsTrace}
 keeps the spent script hash and output 1 is a fee output. -/
 private theorem wp_refresh (wf : env.WF) {tr : ElementsTrace} (signed : SignedBy hotPk env tr) :
     wp ElementsJet.jetSem env s9 (fun _ => Policy env) .unit tr := by
-  refine wp_frame SignedBy.mono signed (jet_wp_unit rfl ?_)
-  rw [toU_ofU32]
-  refine wp_eq .w32 fun _ _ count => ?_
-  have len := eq_of_ofNat_eq wf.counts.2 (by decide) count
+  refine wp_frame SignedBy.mono signed (jet_wp_unit rfl (wp_eq .w32 fun _ _ count => ?_))
+  have len : env.cache.tx.outputs.length = 2 := by
+    simpa [BitVec.toNat_ofNat, Nat.mod_eq_of_lt wf.counts.2] using congrArg BitVec.toNat count
   obtain ⟨out0, out1, ho⟩ : ∃ o0 o1, env.cache.tx.outputs = [o0, o1] :=
     ⟨_, _, List.eq_getElem_of_length_eq_two _ len⟩
   exact jet_wp_map fun cur hcur =>
-    jet_wp_output (fun _ => rfl) (by rw [ho]; rfl) <|
+    jet_wp_output rfl (by rw [ho]; rfl) <|
     wp_eq256 fun _ scripts =>
-    jet_wp_output (fun _ => rfl) (by rw [ho]; rfl) <|
+    jet_wp_output rfl (by rw [ho]; rfl) <|
     wp_verify_bit (Q := fun _ tr' => SignedBy hotPk env tr' → Policy env tr')
       fun _ _ fee signed' => .inr (.inr ⟨signed', cur, out0, out1, hcur, ho, scripts.symm, fee⟩)
 
 theorem certified : ElementsCertified cmr skel Policy :=
   elements_certified_of_wp skel_cmr fun _ wf _ => fun
-    | .inl _ => wp_distance fun _ lock => wp_checksig fun _ _ signed => .inl ⟨lock, signed⟩
-    | .inr (.inl _) => wp_checksig fun _ _ signed => .inr (.inl signed)
-    | .inr (.inr _) => wp_checksig fun _ _ signed => wp_refresh wf signed
+    | .inl _ => wp_distance fun _ lock => wp_checksig fun _ signed => .inl ⟨lock, signed⟩
+    | .inr (.inl _) => wp_checksig fun _ signed => .inr (.inl signed)
+    | .inr (.inr _) => wp_checksig fun _ signed => wp_refresh wf signed
     | .unit | .pair _ _ | .inr .unit | .inr (.pair _ _) => trivial
 
-theorem sound : ElementsSound cmr skel Policy :=
-  elements_certified_sound certified
+theorem sound : ElementsSound cmr skel Policy := elements_certified_sound certified
 
 /-- One L-BTC under the covenant script `OP_TRUE`. The refresh keeps the
 script in output 0 but moves the entire value into the explicit fee output. -/
 def feeDrainEnv : ElementsEnv :=
   sampleRun cmr (SHA256.hashBytes [0x51]) 100_000_000 0 (some 100_000_000)
+theorem feeDrainEnv_wf : feeDrainEnv.WF := sampleRun_wf _ _ _ _ _
 
-theorem feeDrainEnv_wf : feeDrainEnv.WF :=
-  sampleRun_wf cmr (SHA256.hashBytes [0x51]) 100_000_000 0 (some 100_000_000)
-
--- BIP-340 with d = 3 (even y, so no negation), zero auxiliary randomness
--- and feeDrainEnv.sigAllHash.
+-- BIP-340 with d = 3 (even y, no negation), zero auxiliary randomness, and feeDrainEnv.sigAllHash.
 private def hotWitness : Witness :=
   ⟨.inr (.inr
     (SecpJet.write 0x4f20e364fc3ee0071f95e8b0aafbfd0a4630bd8cdbed151027877d67ddc6bff9,
      SecpJet.write 0xe8dc9a246f43191e6404523ea1859996833b35ad963f8b1e7d6e09e7872448a8))⟩
+
+private theorem hot_eval :
+    Simplicity.eval ElementsJet.jetSem feeDrainEnv (prog hotWitness) () = some () := by decide +kernel
 
 /-- `recursive_covenant()` never compares amounts: the hot key alone can burn
 the whole covenant balance as fee while the covenant output carries 0 sats. -/
@@ -76,11 +74,10 @@ theorem hot_key_fee_drain_live :
       Elements.isFee out1 = true ∧ out1.amount = .explicit 100_000_000 ∧
       Agree ElementsJet.jetRoot skel (prog w) ∧
       Simplicity.eval ElementsJet.jetSem env (prog w) () = some () :=
-  ⟨feeDrainEnv, _, _, _, hotWitness, feeDrainEnv_wf, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    prog_agree hotWitness, by decide +kernel⟩
+  ⟨feeDrainEnv, _, _, _, hotWitness, feeDrainEnv_wf,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, prog_agree hotWitness, hot_eval⟩
 
 theorem live : ElementsLive cmr skel prog :=
-  let ⟨env, _, _, _, w, wf, hs, _, _, _, _, _, _, _, ha, he⟩ := hot_key_fee_drain_live
-  ⟨env, w, wf, hs, ha, he⟩
+  ⟨feeDrainEnv, hotWitness, feeDrainEnv_wf, rfl, prog_agree hotWitness, hot_eval⟩
 
 end Examples.LastWill

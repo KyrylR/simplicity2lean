@@ -7,10 +7,10 @@ open Simplicity Simplicity2Lean Examples.Common
 namespace Examples.P2PK
 
 theorem certified : ElementsCertified cmr skel Policy :=
-  elements_certified_of_wp skel_cmr fun _ _ _ => jet_wp_unit rfl fun _ => wp_verify fun _ _ h => h
+  elements_certified_of_wp skel_cmr fun _ _ _ =>
+    jet_wp_unit rfl fun _ => wp_verify fun _ h => h
 
-theorem sound : ElementsSound cmr skel Policy :=
-  elements_certified_sound certified
+theorem sound : ElementsSound cmr skel Policy := elements_certified_sound certified
 
 -- BIP-340 with d = 1, zero auxiliary randomness and (testEnv cmr).sigAllHash.
 private def witness : Witness :=

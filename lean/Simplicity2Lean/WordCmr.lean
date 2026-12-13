@@ -4,9 +4,10 @@ open Simplicity
 
 namespace Simplicity2Lean
 
-/-! Precomputed nibble CMRs and symbolic word type Merkle roots for fast
-pure-kernel `Merkle.wordCmr` evaluation without expanding per-bit scribe trees. -/
+/-! Precomputed nibble CMRs and word type Merkle roots for fast pure-kernel
+`Merkle.wordCmr` evaluation without expanding per-bit scribe trees. -/
 
+-- Precomputed 2- and 4-bit scribe CMRs; the wildcard row holds the final entry (`3` / `15`).
 private def pairCmr : Nat → Hash256
   | 0 => .ofBitVec 0xd7fe8db34cbe07fbbbbe2dfb5f93f67835f28251c5699d697e5329b1098e557d#256
   | 1 => .ofBitVec 0xc8acfd1ec3362653d5116e841ed1c85656a1b1404b27285cd5583292869dbea0#256
@@ -31,17 +32,26 @@ private def nibCmr : Nat → Hash256
   | 14 => .ofBitVec 0xb93d341919ae147d305b477a4b5a17282f9350141c3808ffc8df563364f6f456#256
   | _  => .ofBitVec 0x3a95256e380d2cb82c38d9403f3584786fef84a508dd1dda3eded3bc93e198bb#256
 
+-- Precomputed Type Merkle Roots for `Ty.word n` (`n = 0..8`), with doubling fallback.
 private def wordTmr : Nat → Hash256
-  | 0 => Merkle.tmrSum Merkle.tmrUnit Merkle.tmrUnit
-  | n + 1 => let h := wordTmr n; Merkle.tmrProd h h
+  | 0 => .ofBitVec 0x885a22de3edb3f40db0609c24023303fec6787be4d4921e45ee9d983acb5d89d#256
+  | 1 => .ofBitVec 0x5522ba1c92894df25723cfeb5af259f4c55a5cfc8200d59bad0964997f9b2b04#256
+  | 2 => .ofBitVec 0xfa28ba9f0f07b4fae4dd8623614112ff3bafabe29c415d2e0c1ed3c4135128e0#256
+  | 3 => .ofBitVec 0xd343e4d5faa4cea44bb711ef4b1b96b7e0fb26cfa85a960439ba8458c0b6c5c3#256
+  | 4 => .ofBitVec 0x628c361f09cb2e5baad9c6b726a9fa95d1da67797ee24ccf01410c9793399500#256
+  | 5 => .ofBitVec 0xb1a9f9687833dc44bc8f17d3cbc255b7aa499a78fec85cc98a0c335c86ed26e9#256
+  | 6 => .ofBitVec 0xfd75bcd8cb55a5e424e09288ac8eb42942534ec1099b72bece0ea2c5479bf3e7#256
+  | 7 => .ofBitVec 0xe394d2a0516d738d6e0459b91bb0dd471d0daa779671a5313b62140ec70a226e#256
+  | 8 => .ofBitVec 0xe4c4728d876749bebe4d6297dfadd42ce26844500d96c5e9146157508eb9098f#256
+  | n + 9 => let h := wordTmr (n + 8); Merkle.tmrProd h h
 
 private def fastScribe : (n : Nat) → BitVec (2 ^ n) → Hash256
   | 0, w => Merkle.scribeWordCmr 0 w | 1, w => pairCmr w.toNat | 2, w => nibCmr w.toNat
   | n + 3, w =>
     let hi := w.extractLsb' (2 ^ (n + 2)) (2 ^ (n + 2))
     let lo := w.extractLsb' 0 (2 ^ (n + 2))
-    if hi == lo then let h := fastScribe (n + 2) hi; Merkle.cmrPair h h
-    else Merkle.cmrPair (fastScribe (n + 2) hi) (fastScribe (n + 2) lo)
+    let h := fastScribe (n + 2) hi
+    Merkle.cmrPair h (if hi == lo then h else fastScribe (n + 2) lo)
 
 def fastWordCmr (n : Nat) (w : BitVec (2 ^ n)) : Hash256 :=
   Merkle.cmrJet (BitVec.ofNat 64 (2 ^ n))
@@ -51,26 +61,32 @@ private theorem pairCmr_eq : ∀ w : BitVec 2, Merkle.scribeWordCmr 1 w = pairCm
   | .ofFin i => by
     have h0 : Merkle.cmrInjl Merkle.cmrUnit = _ := Merkle.cmr_injl_unit
     have h1 : Merkle.cmrInjr Merkle.cmrUnit = _ := Merkle.cmr_injr_unit
-    exact (by intro j; simp only [Merkle.scribeWordCmr, h0, h1]; revert j; decide +kernel :
-      ∀ j : Fin (2 ^ 2), Merkle.scribeWordCmr 1 (.ofFin j) = pairCmr j.val) i
+    simp only [Merkle.scribeWordCmr, h0, h1]
+    revert i; decide +kernel
 
 private theorem nibCmr_eq : ∀ w : BitVec 4, Merkle.scribeWordCmr 2 w = nibCmr w.toNat
   | .ofFin i => by
     rw [Merkle.scribeWordCmr, pairCmr_eq, pairCmr_eq]
-    exact (by decide +kernel : ∀ j : Fin (2 ^ 4),
-      Merkle.cmrPair (pairCmr ((BitVec.ofFin j).extractLsb' 2 2).toNat)
-        (pairCmr ((BitVec.ofFin j).extractLsb' 0 2).toNat) = nibCmr j.val) i
+    revert i; decide +kernel
 
 private theorem fastScribe_eq : (n : Nat) → (w : BitVec (2 ^ n)) →
     Merkle.scribeWordCmr n w = fastScribe n w
   | 0, _ => rfl | 1, w => pairCmr_eq w | 2, w => nibCmr_eq w
   | n + 3, w => by
-    change Merkle.cmrPair _ _ = _; unfold fastScribe; dsimp only; split
-    · rename_i h; rw [fastScribe_eq (n + 2), fastScribe_eq (n + 2), eq_of_beq h]
-    · rw [fastScribe_eq (n + 2), fastScribe_eq (n + 2)]
+    change Merkle.cmrPair _ _ = _; unfold fastScribe; dsimp only
+    rw [fastScribe_eq (n + 2), fastScribe_eq (n + 2)]
+    split
+    · rename_i h; rw [eq_of_beq h]
+    · rfl
 
 private theorem wordTmr_eq : (n : Nat) → Merkle.typeRoot (.word n) = wordTmr n
-  | 0 => rfl | n + 1 => congrArg (fun h => Merkle.tmrProd h h) (wordTmr_eq n)
+  | 0 => by decide +kernel
+  | n + 1 => by
+    change Merkle.tmrProd (Merkle.typeRoot (.word n)) (Merkle.typeRoot (.word n)) = _
+    rw [wordTmr_eq n]
+    match n with
+    | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide +kernel
+    | _ + 8 => rfl
 
 theorem wordCmr_eq_fast (n : Nat) (w : BitVec (2 ^ n)) :
     Merkle.wordCmr n w = fastWordCmr n w := by
