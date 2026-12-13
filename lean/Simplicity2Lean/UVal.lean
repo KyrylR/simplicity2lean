@@ -41,8 +41,10 @@ theorem jet_wp_unit {B : Ty} {f : Ty.unit.Sem → Option B.Sem} {b : B.Sem}
 
 -- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
-  let _ := @toU.eq_1; let _ := @toU.eq_def
-  let _ := @toU_word.eq_1; let _ := @toU_word.eq_def
+  let _ := @toU.eq_1
+  let _ := @toU.eq_def
+  let _ := @toU_word.eq_1
+  let _ := @toU_word.eq_def
   trivial
 
 end Simplicity2Lean

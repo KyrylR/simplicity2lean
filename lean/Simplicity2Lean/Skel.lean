@@ -1,5 +1,6 @@
-import Simplicity2Lean.UVal
 import SimplicityCore.Spec.Semantics
+
+import Simplicity2Lean.UVal
 
 open Simplicity
 
@@ -133,11 +134,15 @@ theorem evalTrace_subset {x : A.Sem} {tr : List (JetCall J)} :
   induction t generalizing tr with
   | iden | unit | fail | witness | word => exact List.Subset.refl _
   | injl _ ih | injr _ ih | take _ ih | drop _ ih => exact ih
-  | case _ _ l r => rcases x with ⟨_ | _, _⟩; exact l; exact r
+  | case _ _ l r =>
+    rcases x with ⟨_ | _, _⟩
+    · exact l
+    · exact r
   | assertl _ _ ih | assertr _ _ ih =>
     rcases x with ⟨_ | _, _⟩ <;> first | exact ih | exact List.Subset.refl _
   | comp _ _ l r | pair _ _ l r | disconnect _ _ l r =>
-    simp only [evalTrace]; split <;> first | exact l.trans r | exact l
+    simp only [evalTrace]
+    split <;> first | exact l.trans r | exact l
   | jet =>
     unfold evalTrace
     split <;> first | exact List.Subset.refl _ | exact List.subset_cons_self _ _
@@ -149,7 +154,9 @@ theorem wp_weaken {Q₁ Q₂ : UVal → List (JetCall J) → Prop} {x : UVal} {t
   | iden | unit | word => exact h _ _ (List.Subset.refl _)
   | comp _ _ l r | pair _ _ l r => exact l fun _ _ sl => r fun _ _ sr => h _ _ (sl.trans sr)
   | injl _ ih | injr _ ih => exact ih fun _ _ sub => h _ _ sub
-  | case _ _ l r => unfold wp; split <;> first | exact l h | exact r h | exact id
+  | case _ _ l r =>
+    unfold wp
+    split <;> first | exact l h | exact r h | exact id
   | take _ ih | drop _ ih => cases x <;> first | exact ih h | exact id
   | fail | hidden => exact id
   | witness => exact fun hw u => h u _ (List.Subset.refl _) (hw u)
@@ -176,12 +183,17 @@ variable {x : A.Sem} {y : B.Sem} {tr : List (JetCall J)} {Q : UVal → List (Jet
 private theorem wp_bridge (ha : Agree js.toJetRoot k t) (he : eval js env t x = some y) :
     Transfer k.isDet (wp js env k Q (toU x) tr) (Q (toU y) (evalTrace js env t x tr)) := by
   induction ha generalizing Q tr with
-  | iden | unit | word => cases he; exact ⟨id, fun _ => id⟩
+  | iden | unit | word =>
+    cases he
+    exact ⟨id, fun _ => id⟩
   | comp _ _ l r =>
     obtain ⟨_, h₁, h₂⟩ := Option.bind_eq_some_iff.mp he
-    simp only [evalTrace, h₁]; exact (l h₁).trans (r h₂)
+    simp only [evalTrace, h₁]
+    exact (l h₁).trans (r h₂)
   | injl _ ih | injr _ ih =>
-    obtain ⟨_, h, e⟩ := Option.bind_eq_some_iff.mp he; cases e; exact ih h
+    obtain ⟨_, h, e⟩ := Option.bind_eq_some_iff.mp he
+    cases e
+    exact ih h
   | case _ _ l r =>
     rcases x with ⟨a | b, c⟩
     · exact (l (x := (a, c)) he).weaken fun hd => (Bool.and_eq_true_iff.mp hd).1
@@ -189,7 +201,9 @@ private theorem wp_bridge (ha : Agree js.toJetRoot k t) (he : eval js env t x = 
   | pair _ _ l r =>
     obtain ⟨_, h₁, hrest⟩ := Option.bind_eq_some_iff.mp he
     obtain ⟨_, h₂, e⟩ := Option.bind_eq_some_iff.mp hrest
-    cases e; simp only [evalTrace, h₁]; exact (l h₁).trans (r h₂)
+    cases e
+    simp only [evalTrace, h₁]
+    exact (l h₁).trans (r h₂)
   | take _ ih => exact ih (x := x.1) he
   | drop _ ih => exact ih (x := x.2) he
   | case_assertl _ _ ih =>
@@ -203,7 +217,8 @@ private theorem wp_bridge (ha : Agree js.toJetRoot k t) (he : eval js env t x = 
   | fail => cases he
   | witness => exact ⟨fun hw => hw _, fun hd => nomatch hd⟩
   | jet =>
-    change js.sem _ env x = some y at he; simp only [evalTrace, he]
+    change js.sem _ env x = some y at he
+    simp only [evalTrace, he]
     exact ⟨fun hw => hw x y rfl he, fun _ hq => jet_wp_val he hq⟩
   | hidden => exact ⟨False.elim, fun hd => nomatch hd⟩
 
@@ -218,10 +233,14 @@ theorem wp_of_eval (hd : k.isDet = true) (ha : Agree js.toJetRoot k t)
 
 -- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
-  let _ := @Skel.cmr.eq_1; let _ := @Skel.cmr.eq_def
-  let _ := @Skel.isDet.eq_1; let _ := @Skel.isDet.eq_def
-  let _ := @evalTrace.eq_1; let _ := @evalTrace.eq_def
-  let _ := @wp.eq_1; let _ := @wp.eq_def
+  let _ := @Skel.cmr.eq_1
+  let _ := @Skel.cmr.eq_def
+  let _ := @Skel.isDet.eq_1
+  let _ := @Skel.isDet.eq_def
+  let _ := @evalTrace.eq_1
+  let _ := @evalTrace.eq_def
+  let _ := @wp.eq_1
+  let _ := @wp.eq_def
   trivial
 
 end Simplicity2Lean

@@ -93,13 +93,16 @@ inductive Collision (jr : Merkle.JetRoot J) : Skel J → {A B : Ty} → Term J A
 variable {jr : Merkle.JetRoot J} {A B : Ty} {k : Skel J} {t : Term J A B}
 
 theorem Collision.headCollision (c : Collision jr k t) : ∃ h₁ h₂, HeadCollision jr h₁ h₂ := by
-  induction c with | here _ h => exact ⟨_, _, h⟩ | _ => assumption
+  induction c with
+  | here _ h => exact ⟨_, _, h⟩
+  | _ => assumption
 
 private theorem leaf_inj (hi : JetInjective jr) {a b : CmrHead (Σ A B, J A B)}
     (e : a.hash jr = b.hash jr) (ha : a.isJetOrConstLeaf = true) (hb : b.isJetOrConstLeaf = true) :
     a = b := by
   have ne : Merkle.cmrIden ≠ Merkle.cmrUnit ∧ Merkle.cmrIden ≠ Merkle.cmrWitness ∧
       Merkle.cmrUnit ≠ Merkle.cmrWitness := by decide +kernel
+
   cases a <;> cases ha <;> cases b <;> cases hb
   all_goals first
     | rfl | exact congrArg CmrHead.jet (hi.inj _ _ e)
@@ -119,7 +122,10 @@ private theorem compare_head (hi : JetInjective jr) (e : k.cmr jr = Merkle.cmr j
     letI : DecidableEq (Σ A B, J A B) := fun ⟨_, _, j₁⟩ ⟨_, _, j₂⟩ =>
       match decEq (jr.cmr j₁) (jr.cmr j₂) with
       | isTrue h => isTrue (hi.inj j₁ j₂ h)
-      | isFalse h => isFalse fun eq => by cases eq; exact h rfl
+      | isFalse h => isFalse fun eq => by
+        cases eq
+        exact h rfl
+
     cases decEq a (head jr t) with
     | isTrue h => exact same (h ▸ hk)
     | isFalse h =>
@@ -137,7 +143,9 @@ private theorem compare_children {P₁ Q₁ P₂ Q₂ P Q : Prop}
 theorem agree_or_collision (hi : JetInjective jr) (e : k.cmr jr = Merkle.cmr jr t) :
     Agree jr k t ∨ Collision jr k t := by
   induction t generalizing k
-  all_goals refine compare_head hi e fun h => ?_; cases k <;> try cases h
+  all_goals
+    refine compare_head hi e fun h => ?_
+    cases k <;> try cases h
   case iden | unit | witness | fail | word | jet => exact .inl (by constructor)
   case injl ih _ => exact (ih (CmrHead.injl.inj (Option.some.inj h))).imp .injl .injl
   case injr ih _ => exact (ih (CmrHead.injr.inj (Option.some.inj h))).imp .injr .injr
@@ -175,14 +183,22 @@ theorem certified_sound {Env : Type} {js : JetSem J Env} {H : Hash256}
 
 -- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
-  let _ := @instDecidableEqCmrHead.eq_1; let _ := @instDecidableEqCmrHead.eq_def
-  let _ := @instDecidableEqCmrHead.decEq.eq_1; let _ := @instDecidableEqCmrHead.decEq.eq_def
-  let _ := @CmrHead.hash.eq_1; let _ := @CmrHead.hash.eq_def
-  let _ := @CmrHead.isJetOrConstLeaf.eq_1; let _ := @CmrHead.isJetOrConstLeaf.eq_def
-  let _ := @head.eq_1; let _ := @head.eq_def
-  let _ := @Skel.head.eq_1; let _ := @Skel.head.eq_def
-  let _ := @HeadCollision.eq_1; let _ := @HeadCollision.eq_def
-  let _ := @Certified.eq_1; let _ := @Certified.eq_def
+  let _ := @instDecidableEqCmrHead.eq_1
+  let _ := @instDecidableEqCmrHead.eq_def
+  let _ := @instDecidableEqCmrHead.decEq.eq_1
+  let _ := @instDecidableEqCmrHead.decEq.eq_def
+  let _ := @CmrHead.hash.eq_1
+  let _ := @CmrHead.hash.eq_def
+  let _ := @CmrHead.isJetOrConstLeaf.eq_1
+  let _ := @CmrHead.isJetOrConstLeaf.eq_def
+  let _ := @head.eq_1
+  let _ := @head.eq_def
+  let _ := @Skel.head.eq_1
+  let _ := @Skel.head.eq_def
+  let _ := @HeadCollision.eq_1
+  let _ := @HeadCollision.eq_def
+  let _ := @Certified.eq_1
+  let _ := @Certified.eq_def
   trivial
 
 end Simplicity2Lean

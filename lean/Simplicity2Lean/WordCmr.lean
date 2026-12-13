@@ -45,12 +45,15 @@ private def wordTmr : Nat → Hash256
   | n + 9 => let h := wordTmr (n + 8); Merkle.tmrProd h h
 
 private def fastScribe : (n : Nat) → BitVec (2 ^ n) → Hash256
-  | 0, w => Merkle.scribeWordCmr 0 w | 1, w => pairCmr w.toNat | 2, w => nibCmr w.toNat
+  | 0, w => Merkle.scribeWordCmr 0 w
+  | 1, w => pairCmr w.toNat
+  | 2, w => nibCmr w.toNat
   | n + 3, w =>
     let width := 2 ^ (n + 2)
     let hi := w.extractLsb' width width
     let lo := w.extractLsb' 0 width
     let h := fastScribe (n + 2) hi
+
     match hi == lo with
     | true => Merkle.cmrPair h h
     | false => Merkle.cmrPair h (fastScribe (n + 2) lo)
@@ -63,22 +66,31 @@ private theorem pairCmr_eq : ∀ w : BitVec 2, Merkle.scribeWordCmr 1 w = pairCm
   | .ofFin i => by
     have h0 : Merkle.cmrInjl Merkle.cmrUnit = _ := Merkle.cmr_injl_unit
     have h1 : Merkle.cmrInjr Merkle.cmrUnit = _ := Merkle.cmr_injr_unit
+
     simp only [Merkle.scribeWordCmr, h0, h1]
-    revert i; decide +kernel
+    revert i
+    decide +kernel
 
 private theorem nibCmr_eq : ∀ w : BitVec 4, Merkle.scribeWordCmr 2 w = nibCmr w.toNat
   | .ofFin i => by
     rw [Merkle.scribeWordCmr, pairCmr_eq, pairCmr_eq]
-    revert i; decide +kernel
+    revert i
+    decide +kernel
 
 private theorem fastScribe_eq : (n : Nat) → (w : BitVec (2 ^ n)) →
     Merkle.scribeWordCmr n w = fastScribe n w
-  | 0, _ => rfl | 1, w => pairCmr_eq w | 2, w => nibCmr_eq w
+  | 0, _ => rfl
+  | 1, w => pairCmr_eq w
+  | 2, w => nibCmr_eq w
   | n + 3, w => by
-    change Merkle.cmrPair _ _ = _; unfold fastScribe; dsimp only
+    change Merkle.cmrPair _ _ = _
+    unfold fastScribe
+    dsimp only
     rw [fastScribe_eq (n + 2), fastScribe_eq (n + 2)]
+
     split
-    · rename_i h; rw [eq_of_beq h]
+    · rename_i h
+      rw [eq_of_beq h]
     · rfl
 
 private theorem wordTmr_eq : (n : Nat) → Merkle.typeRoot (.word n) = wordTmr n
@@ -86,17 +98,20 @@ private theorem wordTmr_eq : (n : Nat) → Merkle.typeRoot (.word n) = wordTmr n
   | n + 1 => by
     change Merkle.tmrProd (Merkle.typeRoot (.word n)) (Merkle.typeRoot (.word n)) = _
     rw [wordTmr_eq n]
+
     match n with
     | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => decide +kernel
     | _ + 8 => rfl
 
 theorem wordCmr_eq_fast (n : Nat) (w : BitVec (2 ^ n)) :
     Merkle.wordCmr n w = fastWordCmr n w := by
-  rw [Merkle.wordCmr, fastWordCmr, fastScribe_eq, wordTmr_eq]; rfl
+  rw [Merkle.wordCmr, fastWordCmr, fastScribe_eq, wordTmr_eq]
+  rfl
 
 -- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
-  let _ := @fastWordCmr.eq_1; let _ := @fastWordCmr.eq_def
+  let _ := @fastWordCmr.eq_1
+  let _ := @fastWordCmr.eq_def
   trivial
 
 end Simplicity2Lean

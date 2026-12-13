@@ -33,6 +33,7 @@ theorem certified : ElementsCertified cmr skel Policy :=
           wp_eq .w8 fun _ sub₄ heq =>
             have sub₂₄ := sub₃.trans sub₄
             have sub₁₄ := sub₂.trans sub₂₄
+
             match two_of_three u₁ u₂ u₃ heq with
             | .inl ⟨a, b⟩ => .inl ⟨(h₁ a).mono sub₁₄, (h₂ b).mono sub₂₄⟩
             | .inr (.inl ⟨a, c⟩) => .inr (.inl ⟨(h₁ a).mono sub₁₄, (h₃ c).mono sub₄⟩)
@@ -41,14 +42,17 @@ theorem certified : ElementsCertified cmr skel Policy :=
       | .unit | .inl _ | .inr _ => trivial
   by
     intro env n pk opt tr Q next
+
     cases opt with
     | inl => exact next tr false (List.Subset.refl _) nofun
     | inr sig =>
       refine wp_frame (fun sub h => h.trans sub) (List.Subset.refl tr) <|
         jet_wp_unit rfl <| jet_signed fun _ signed => jet_wp_word_unary ?_
+
       let carry := decide (2 ^ 8 ≤ n.toNat + 1 + 0)
       refine wp_assert (.scalar (.complement .w1)) (CoreJet.ofBit carry) (!carry)
         (by cases carry <;> rfl) fun _ sub _ subAll => ?_
+
       change Q (toU (BitWidth.w8.write ((n + 1 : BitVec 8) + 0#8))) _
       rw [BitVec.add_zero]
       exact next _ true subAll fun _ => (signed _).mono ((List.subset_cons_self _ _).trans sub)

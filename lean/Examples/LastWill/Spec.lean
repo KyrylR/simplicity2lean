@@ -12,30 +12,38 @@ theorem certified : ElementsCertified cmr skel Policy :=
     | .inl _ => jet_wp_unit rfl <| wp_le .w32 fun _ version => jet_wp_map fun cur hcur => by
       refine jet_wp_word_unary ?_
       dsimp only [WordJet.eval]
+
       split
       · trivial
       next enabled =>
+
       split
       · trivial
       next blocks =>
+
       exact wp_le .w16 fun _ distance => jet_wp_unit rfl <| jet_signed fun _ signed =>
         .inl ⟨⟨version, cur, hcur, Nat.lt_of_not_ge enabled, Bool.eq_false_iff.mpr blocks, distance⟩,
           signed _⟩
+
     -- A cold-key signature suffices on its own.
     | .inr (.inl _) => jet_wp_unit rfl <| jet_signed fun _ signed => .inr (.inl (signed _))
+
     -- The hot key requires exactly two outputs, one preserving the spent script hash and one for fees.
     | .inr (.inr _) => jet_wp_unit rfl <| jet_signed fun _ signed => by
       refine wp_frame (k := .comp _ _) SignedBy.mono (signed _) <|
         jet_wp_unit rfl <| wp_eq .w32 fun _ _ count => ?_
+
       have len : env.cache.tx.outputs.length = 2 :=
         (Nat.mod_eq_of_lt wf.counts.2).symm.trans (congrArg BitVec.toNat count)
       have outputs := List.eq_getElem_of_length_eq_two _ len
+
       exact jet_wp_map fun cur hcur =>
         jet_lookup rfl (List.getElem?_eq_getElem (len.symm ▸ Nat.zero_lt_two)) <|
         wp_eq256 fun _ scripts =>
         jet_lookup rfl (List.getElem?_eq_getElem (len.symm ▸ Nat.one_lt_two)) <|
         wp_verify_bit (Q := fun _ tr => SignedBy hotPk env tr → Policy env tr)
           fun _ _ fee signed' => .inr (.inr ⟨signed', cur, _, _, hcur, outputs, scripts.symm, fee⟩)
+
     | .unit | .pair _ _ | .inr .unit | .inr (.pair _ _) => trivial
 
 theorem sound : ElementsSound cmr skel Policy := elements_certified_sound certified
@@ -43,6 +51,7 @@ theorem sound : ElementsSound cmr skel Policy := elements_certified_sound certif
 /-- The hot key preserves the spent `OP_TRUE` script hash while assigning the full 1 L-BTC balance to fees. -/
 def feeDrainEnv : ElementsEnv :=
   sampleRun cmr (SHA256.hashBytes [0x51]) 100_000_000 0 (some 100_000_000)
+
 theorem feeDrainEnv_wf : feeDrainEnv.WF := sampleRun_wf _ _ _ _ _
 
 private def hotWitness : Witness := ⟨.inr (.inr (testSig feeDrainEnv .three))⟩

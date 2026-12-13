@@ -14,15 +14,18 @@ theorem wp_verify {pk : BitVec 256} {sig : UVal}
       (.pair (.pair (toU_word 8 pk) (toU (ofHash256 env.sigAllHash))) sig) tr := by
   rintro ⟨⟨key, msg⟩, r, s⟩ ⟨⟩ h he
   obtain ⟨hk, hm⟩ := UVal.pair.inj (UVal.pair.inj h).1
+
   have key_eq : toU key = toU (SecpJet.write pk.toNat) := by
     dsimp only [SecpJet.write]
     rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
     exact hk
   cases toU_inj key_eq
   cases toU_inj hm
+
   change CurveJet.verify (Secp.bip0340Verify _ _ (SecpJet.read r) (SecpJet.read s)) = some () at he
   dsimp only [CurveJet.verify, SecpJet.read, SecpJet.write, ofHash256] at he
   simp only [Bijection.right_inv, BitVec.toNat_ofNat, Nat.mod_eq_of_lt pk.isLt] at he
+
   split at he
   next valid => exact next _ ⟨r, s, List.mem_cons_self, valid⟩
   · contradiction
@@ -75,7 +78,9 @@ end
 theorem jet_wp_map {α : Type} {B : Ty} {o : Option α} {f : α → B.Sem}
     {Q : Ty.unit.Sem → B.Sem → Prop} (h : ∀ x, o = some x → Q () (f x)) :
     ∀ a b, toU (A := .unit) a = .unit → o.map f = some b → Q a b :=
-  fun () _ _ hm => let ⟨x, hx, e⟩ := Option.map_eq_some_iff.mp hm; e ▸ h x hx
+  fun () _ _ hm =>
+    let ⟨x, hx, e⟩ := Option.map_eq_some_iff.mp hm
+    e ▸ h x hx
 
 theorem jet_wp_word_unary {env : ElementsEnv} {w : BitWidth} {B : Ty} {op : WordJet w .unary B}
     {x : BitVec (2 ^ w.exp)} {Q : w.word.Sem → B.Sem → Prop}
@@ -91,7 +96,9 @@ theorem jet_lookup {α : Type} {A B : Ty} {g : A.Sem → Option (Tx.opt B).Sem} 
     {f : α → B.Sem} {o : Option α} {x : α} {Q : A.Sem → (Tx.opt B).Sem → Prop}
     (hj : g a = some (Tx.optional f o)) (ho : o = some x) (next : Q a (.inr (f x))) :
     ∀ a' b, toU a' = toU a → g a' = some b → Q a' b :=
-  jet_wp_val (hj.trans (by rw [ho]; rfl)) next
+  jet_wp_val (hj.trans (by
+    rw [ho]
+    rfl)) next
 
 inductive DemoKey | one | two | three
 
@@ -101,6 +108,7 @@ def testSig (env : ElementsEnv) (key : DemoKey) : (Ty.word 9).Sem :=
     | .one => (1, Secp.G.1)
     | .two => (2, 0xc6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5)
     | .three => (3, 0xf9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9)
+
   let s := scAdd 1 (scMul (Secp.challenge Secp.G.1 pk env.sigAllHash.toBitVec.toNat) d)
   (SecpJet.write Secp.G.1, SecpJet.write s)
 
@@ -109,8 +117,10 @@ def sampleRun (cmr spent : Hash256) (value change : BitVec 64) (fee : Option (Bi
     (sequence : BitVec 32 := 0xffffffff) (lockTime : BitVec 32 := 0) : ElementsEnv :=
   let i := Elements.prepareInput ⟨.zero, 0, sequence, .zero, none, spent⟩ none
     (.explicit Elements.lbtcAsset) (.explicit value) ⟨.zero, .zero, .absent, .absent, [], []⟩
+
   let mkOut v s := Elements.prepareOutput (.explicit Elements.lbtcAsset) (.explicit v) .absent s [] []
   let outs := mkOut change [0x51] :: fee.toList.map (mkOut · [])
+
   Elements.run (Elements.prepareCache ⟨⟨2, lockTime, .zero⟩, [i], outs⟩)
     ⟨0xbe, .ofBitVec (BitVec.ofNat 256 Secp.G.1), cmr, []⟩ .zero 0
 
@@ -126,9 +136,13 @@ theorem sampleRun_wf (cmr spent : Hash256) (value change : BitVec 64) (fee : Opt
         | some _ => exact ⟨_, _, _, _, _, _, List.mem_singleton.mp ho⟩
     counts := ⟨(by decide : 1 < 2 ^ 32),
       match fee with | none => (by decide : 1 < 2 ^ 32) | some _ => (by decide : 2 < 2 ^ 32)⟩
-    hashes := rfl, current := Nat.zero_lt_one, path := Nat.zero_le _, computed := rfl }
+    hashes := rfl
+    current := Nat.zero_lt_one
+    path := Nat.zero_le _
+    computed := rfl }
 
 def testEnv (cmr : Hash256) : ElementsEnv := sampleRun cmr .zero 1 1 none
+
 theorem testEnv_wf (cmr : Hash256) : (testEnv cmr).WF := sampleRun_wf cmr .zero 1 1 none
 
 end Examples.Common
