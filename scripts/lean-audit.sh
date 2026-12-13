@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# The audit reads data only. Lake builds still execute build-time code, and
-# .olean deserialization assumes well-formed binaries. For untrusted contract
-# proofs, build the contract in an isolated sandbox (with this repo, scripts,
-# toolchain, and kernel read-only), copy only the untrusted contract .olean
-# files (never Policy.olean) into a clean workspace holding the reviewed
-# Policy.lean, and invoke this script with --no-build.
+# This audit reads data only, while Lake builds still execute build-time code and .olean deserialization assumes well-formed binaries.
+# Build untrusted contract proofs in an isolated sandbox with this repo, scripts, toolchain, and kernel mounted read-only.
+# Copy only untrusted .olean files (never Policy.olean) into a clean workspace holding the reviewed Policy.lean and run this script with --no-build.
 set -euo pipefail
 export LC_ALL=C
 export LEAN_ABORT_ON_PANIC=1
 export LAKE_ARTIFACT_CACHE=false
 unset LAKE_CACHE_DIR
 
-# Pinned SHA-256 over the on-disk digests of all simplicity-spec Lean sources
-# (sorted by path) and spec manifests at c4b055fff75c9042ac90f344a38965d16e0813b0.
+# Pinned SHA-256 over all simplicity-spec Lean sources in sorted path order plus the three spec manifests.
 SPEC_REV="c4b055fff75c9042ac90f344a38965d16e0813b0"
 SPEC_TREE_SHA256="d2a0bbf900778c8e6cf99f1a5a429d6f7ed757b6effc654725ff2240d40af5be"
 DIGEST=(sha256sum)
@@ -45,6 +41,7 @@ check_rel_no_symlink() {
     local rel cur seg
     for rel in "$@"; do
         cur=$PWD
+        rel+=/
         while [[ $rel == */* ]]; do
             seg=${rel%%/*}
             rel=${rel#*/}
@@ -52,7 +49,6 @@ check_rel_no_symlink() {
             cur+="/$seg"
             [[ ! -L "$cur" ]] || die "forbidden symlink: $cur"
         done
-        [[ -z $rel || ! -L "$cur/$rel" ]] || die "forbidden symlink: $cur/$rel"
     done
 }
 
@@ -110,8 +106,7 @@ check_workspace_hygiene() {
         "$spec_rel/lean/SimplicityCore/Spec" \
         lakefile.toml lake-manifest.json lean-toolchain Simplicity2Lean.lean Simplicity2Lean \
         ${policy_rel:+"$policy_rel" "${policy_rel}.lean"}
-    for p in "$lib"/{Init,Std,Lean,Lake,SimplicityCore}{,.olean,.olean.server,.olean.private} \
-             "$lib"/{Init,Std,Lean,Lake,SimplicityCore}{.ir,.ilean,.trace,.ltar}; do
+    for p in "$lib"/{Init,Std,Lean,Lake,SimplicityCore}{,.olean,.olean.server,.olean.private,.ir,.ilean,.trace,.ltar}; do
         [[ ! -L "$p" && ! -e "$p" ]] || die "forbidden shadowing artifact: $p"
     done
     [[ ! -d "$spec" ]] || assert_empty "forbidden artifact in simplicity-spec build" "$spec" \
@@ -154,8 +149,7 @@ private def emitLine (tag line : String) : IO Unit := do
   ensure line.all isPrintableAscii, "forbidden non-ASCII or control character in audit output"
   IO.println s!"{tag} {line}"
 
--- Require strict non-empty ASCII identifier components (rejecting guillemets, _hyg unescaping,
--- dots inside components, and control characters) and return relative path segments.
+-- Require strict non-empty ASCII identifier components (no guillemets, _hyg unescaping, embedded dots, or control characters) and return relative path segments.
 private def plainModuleParts (n : Name) : Option (List String) := go n []
 where
   go : Name → List String → Option (List String)
@@ -169,12 +163,9 @@ where
       | [] => none
     | .num _ _, _ => none
 
--- Canonical primitive & AST reconstruction:
--- 1. Primitives are rebuilt into fresh values: Nat/String/Bool/BinderInfo reject non-canonical
---    GMP bignums, invalid UTF-8, and out-of-range tag bytes; DefinitionSafety/ReducibilityHints
---    dispatch on ctorIdx so Lean 4.31 emits fresh canonical tags instead of boxing raw bytes.
--- 2. Leaf nodes (.anonymous, .zero, .bvar, .lit) are never memoized, and cached Name.hash,
---    Level.data, and Expr.data words are verified against freshly built nodes before replay.
+-- Rebuild primitives into fresh values so Nat, String, Bool, and BinderInfo reject non-canonical GMP bignums, invalid UTF-8, and out-of-range tags.
+-- Dispatch DefinitionSafety and ReducibilityHints on ctorIdx so Lean 4.31 emits fresh canonical tags instead of boxing raw bytes.
+-- Never memoize leaf nodes (.anonymous, .zero, .bvar, .lit), and verify cached Name.hash, Level.data, and Expr.data words against freshly built nodes before replay.
 @[noinline] private def canonNat (n : Nat) : IO Nat := do
   let s := toString n
   let some n' := s.toNat? | fail "non-canonical Nat"
@@ -320,8 +311,7 @@ private def rebuildConstantInfo : ConstantInfo → RebuildM ConstantInfo
       rules, k := ← canonBool v.k, isUnsafe := ← canonIsUnsafe v.isUnsafe }
   | ci => fail s!"forbidden declaration kind for {ci.name}"
 
--- Compare every field of a rebuilt ConstantInfo against the C++ kernel's replayed one,
--- using exact Expr.equal + cached Expr.data equality (unlike derived BEq / Expr.eqv).
+-- Compare every field of a rebuilt ConstantInfo against the C++ kernel replay using exact Expr.equal and cached Expr.data equality.
 private def constantInfoEq (a b : ConstantInfo) : Bool :=
   a.name == b.name && a.levelParams == b.levelParams && exprEq a.type b.type &&
   match a, b with
@@ -360,14 +350,18 @@ private def constDeps (info : ConstantInfo) : Array Name :=
 
 private def checkInfo (kenv : Kernel.Environment) (decls : DeclTable)
     (m c : Name) (info : ConstantInfo) : IO (Array Name) := do
-  if info matches .axiomInfo _ then
-    ensure (`Init).isPrefixOf m && [``propext, ``Classical.choice, ``Quot.sound].contains c,
-      s!"{m}: forbidden axiom {c}"
-  unless (`Init).isPrefixOf m do
+  match (`Init).isPrefixOf m, info with
+  | true, .axiomInfo _ =>
+    ensure [``propext, ``Classical.choice, ``Quot.sound].contains c, s!"{m}: forbidden axiom {c}"
+  | true, _ => pure ()
+  | false, .axiomInfo _ => fail s!"{m}: forbidden axiom {c}"
+  | false, info =>
     ensure !info.isUnsafe, s!"{m}: forbidden unsafe declaration {c}"
-    ensure !(info matches .opaqueInfo _), s!"{m}: forbidden opaque {c}"
-    ensure !(info matches .quotInfo _), s!"{m}: forbidden quotInfo outside Init {c}"
-    if info.isPartial then ensure isAllowedPartial kenv decls m c, s!"{m}: forbidden partial definition {c}"
+    match info with
+    | .opaqueInfo _ => fail s!"{m}: forbidden opaque {c}"
+    | .quotInfo _ => fail s!"{m}: forbidden quotInfo outside Init {c}"
+    | _ =>
+      if info.isPartial then ensure isAllowedPartial kenv decls m c, s!"{m}: forbidden partial definition {c}"
   return constDeps info
 
 private def walkDecls (roots : Array Name) (init : α)
@@ -429,10 +423,11 @@ private def checkContract (env : Environment) (decls : DeclTable) (kenv : Kernel
 private def loadEnv (mods : Array Name) : IO (Environment × Environment × NameHashSet) := do
   let imp (ms : Array Name) := importModules (ms.map ({ module := · })) {}
     (trustLevel := 0) (plugins := #[]) (loadExts := false) (level := .private)
+  let roots := #[`SimplicityCore.Spec, `Simplicity2Lean]
   -- Compute exact trusted closure from the two base trusted roots (excluding Policy).
-  let trustedEnv ← imp #[`SimplicityCore.Spec, `Simplicity2Lean]
+  let trustedEnv ← imp roots
   let trusted := trustedEnv.header.moduleNames.foldl (·.insert ·) {}
-  let env ← imp (mods ++ #[`SimplicityCore.Spec, `Simplicity2Lean])
+  let env ← imp (mods ++ roots)
   return (trustedEnv, env, trusted)
 
 private def checkModule (verify : Bool) (mods : Array Name) (trusted : NameHashSet)
@@ -442,15 +437,17 @@ private def checkModule (verify : Bool) (mods : Array Name) (trusted : NameHashS
   let isTrusted := trusted.contains m
   ensure !(trustedPrefix m && !isTrusted), s!"planted module under trusted prefix: {m}"
   ensure verify || isTrusted || mods.contains m, s!"forbidden module in transitive closure: {m}"
-  let dir := if isInit then sysroot else if isSpec then specLib else buildLib
+  let dir := match isInit, isSpec with
+    | true, _ => sysroot
+    | false, true => specLib
+    | false, false => buildLib
   let rawPath ← findOLean m
   let path ← IO.FS.realPath rawPath
   ensure path.toString.startsWith (dir.toString ++ "/"), s!"{m}: resolved outside {dir} ({path})"
   ensure md.constNames.size == md.constants.size, s!"{m}: mismatched constNames/constants table"
   if isInit then return
   let _ ← rebuildName m
-  -- Require exact ASCII module components and exact case-sensitive canonical .olean path
-  -- so leanchecker replays the exact file audited here (closing symlink/_hyg/case decoys).
+  -- Require exact ASCII module components and a case-sensitive canonical .olean path so leanchecker replays the exact file audited here.
   let some parts := plainModuleParts m | fail s!"{m}: non-canonical module name forbidden"
   let expected := s!"{dir}/{String.intercalate "/" parts}.olean"
   ensure path.toString == expected, s!"{m}: non-canonical olean path ({path} != {expected})"
@@ -470,9 +467,9 @@ private def replayAndCheck (trustedEnv : Environment) (decls : DeclTable)
     let m ← ownerOf decls c
     if rebuilt.isPartial then
       ensure isAllowedPartial kenv decls m c, s!"{m}: forbidden partial definition {c}"
-    else
-      let some kci := kenv.find? c | fail s!"{m}: constant {c} missing after kernel replay"
-      ensure constantInfoEq rebuilt kci, s!"{m}: stored constant {c} disagrees with kernel replay"
+      continue
+    let some kci := kenv.find? c | fail s!"{m}: constant {c} missing after kernel replay"
+    ensure constantInfoEq rebuilt kci, s!"{m}: stored constant {c} disagrees with kernel replay"
   return kenv
 
 private def runMain (args : List String) : RebuildM Unit := do
@@ -502,9 +499,10 @@ private def runMain (args : List String) : RebuildM Unit := do
       if !isInit then
         ensure !modSeen.contains c, s!"{m}: duplicate constant within module {c}"
         modSeen := modSeen.insert c
-      if let some (prevMod, prev) := decls.get? c then
+      match decls.get? c, isTrusted with
+      | some (prevMod, prev), true =>
         -- Never allow any duplicate involving an untrusted module regardless of import order.
-        ensure trusted.contains prevMod && isTrusted,
+        ensure trusted.contains prevMod,
           s!"{m}: duplicate constant declaration involving untrusted module {c}"
         if !isInit then
           match prev, ci with
@@ -513,10 +511,12 @@ private def runMain (args : List String) : RebuildM Unit := do
               s!"{m}: conflicting duplicate theorem {c}"
             roots := (roots ++ constDeps ci).push c
           | _, _ => fail s!"{m}: duplicate constant declaration {c}"
-      else if isTrusted then
+      | some _, false =>
+        fail s!"{m}: duplicate constant declaration involving untrusted module {c}"
+      | none, true =>
         decls := decls.insert c (m, ci)
         if !isInit then roots := roots.push c
-      else
+      | none, false =>
         let rc ← rebuildName c
         let rci ← rebuildConstantInfo ci
         ensure rc == rci.name && rc.hash == c.hash && rc == c,
@@ -549,38 +549,40 @@ def main (args : List String) : IO Unit := do
 LEAN
 }
 
-# Define the complete audit flow before invoking build-time code so later
-# edits to the script cannot change the already-parsed function body.
+# Parse the entire audit flow before invoking build-time code so later edits cannot alter the running function.
 main() {
     local script_path verify=0 no_build=0 thm= cmr= target= policy_target= policy_rel= mods=
     script_path="$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
     local replay=(SimplicityCore.Spec Simplicity2Lean)
 
-    if [[ $# -ge 1 && $1 == verify ]]; then verify=1; shift; fi
-    if [[ $# -ge 1 && $1 == --no-build ]]; then no_build=1; shift; fi
-    if [[ $verify == 1 ]]; then
-        [[ $# == 3 ]] || usage
-        thm=$2 cmr=$3
-        local ident='[a-zA-Z_][a-zA-Z0-9_]*' contract=${thm%.*}
-        [[ $thm =~ ^$ident(\.$ident)+$ && .$thm. != *._.* ]] || die "invalid theorem name: $thm"
-        [[ $cmr =~ ^[0-9a-fA-F]{64}$ ]] || die "expected exactly 64 hexadecimal CMR digits"
-        [[ $contract != Spec ]] || die "missing contract prefix before Spec"
-        target=${contract%.Spec}.Spec
-        policy_target=${target%.Spec}.Policy
-        case ${target%%.*} in
-            Init|Std|Lean|Lake|SimplicityCore|Simplicity2Lean)
-                die "contract module may not use a trusted prefix: $target" ;;
-        esac
-        policy_rel=${policy_target//.//} mods=$target
-        replay+=("$target")
-        cd -- "$1"
-    else
-        [[ $# == 1 && $1 != verify ]] || usage
-        cd -- "$1"
-        mods=$(discover_modules)
-        [[ $mods == Simplicity2Lean* ]] || die "no Simplicity2Lean modules found"
-        if [[ $mods == *$'\n'Examples* ]]; then replay+=(Examples); fi
-    fi
+    case ${1-} in verify) verify=1; shift ;; esac
+    case ${1-} in --no-build) no_build=1; shift ;; esac
+    case "$verify/$#" in
+        1/3)
+            thm=$2 cmr=$3
+            local ident='[a-zA-Z_][a-zA-Z0-9_]*' contract=${thm%.*}
+            [[ $thm =~ ^$ident(\.$ident)+$ && .$thm. != *._.* ]] || die "invalid theorem name: $thm"
+            [[ $cmr =~ ^[0-9a-fA-F]{64}$ ]] || die "expected exactly 64 hexadecimal CMR digits"
+            [[ $contract != Spec ]] || die "missing contract prefix before Spec"
+            target=${contract%.Spec}.Spec
+            policy_target=${target%.Spec}.Policy
+            case ${target%%.*} in
+                Init|Std|Lean|Lake|SimplicityCore|Simplicity2Lean)
+                    die "contract module may not use a trusted prefix: $target" ;;
+            esac
+            policy_rel=${policy_target//.//} mods=$target
+            replay+=("$target")
+            cd -- "$1"
+            ;;
+        0/1)
+            [[ $1 != verify ]] || usage
+            cd -- "$1"
+            mods=$(discover_modules)
+            [[ $mods == Simplicity2Lean* ]] || die "no Simplicity2Lean modules found"
+            [[ $mods != *$'\n'Examples* ]] || replay+=(Examples)
+            ;;
+        *) usage ;;
+    esac
 
     local lib="$PWD/.lake/build/lib/lean" ir="$PWD/.lake/build/ir"
     local spec_rel=".lake/packages/simplicity-spec/rust/crates/core/proofs"
@@ -588,11 +590,11 @@ main() {
     local spec_pkg="$PWD/$spec_rel/spec" spec_src="$PWD/$spec_rel/lean"
     local spec="$spec_pkg/.lake/build/lib/lean" spec_ir="$spec_pkg/.lake/build/ir"
 
-    # 0. Pre-build workspace hygiene and pinned simplicity-spec verification.
+    # Check workspace hygiene and the pinned simplicity-spec checkout before building.
     check_workspace_hygiene
     check_spec_checkout --allow-missing
 
-    # 1. Discard all pre-existing trusted outputs and rebuild cleanly with cache disabled.
+    # Discard pre-existing trusted outputs and rebuild cleanly with cache disabled.
     local phase1_lake=lake
     [[ ! -d "$spec_repo" ]] || phase1_lake=audit_lake
     rm -rf "$lib"/Simplicity2Lean{,.*} "$ir"/Simplicity2Lean{,.*} \
@@ -603,7 +605,7 @@ main() {
     check_spec_checkout
     check_workspace_hygiene
 
-    # 2. Build untrusted targets (skipped in --no-build mode); sequential *.Skel caps peak RAM.
+    # Build untrusted targets sequentially across *.Skel modules to cap peak RAM unless --no-build is set.
     if [[ $no_build == 0 ]]; then
         local lean_bin lake_bin checker_bin init_dir before after m
         lean_bin=$(audit_lake env which lean)
@@ -614,7 +616,10 @@ main() {
         [[ -n $before ]] || die "no trusted Lean artifacts"
         if [[ -z $target ]]; then
             while IFS= read -r m; do
-                [[ $m != *.Skel || $m == Simplicity2Lean.Skel ]] || audit_lake build --wfail "$m"
+                case $m in
+                    Simplicity2Lean.Skel) ;;
+                    *.Skel) audit_lake build --wfail "$m" ;;
+                esac
             done <<< "$mods"
         fi
         audit_lake build --wfail ${target:+"$target"}
@@ -625,11 +630,11 @@ main() {
             die "trusted Lean sources, artifacts, or toolchain changed during build"
     fi
 
-    # 3. Data-only import + canonical AST rebuild + C++ kernel replay + exact field comparison.
+    # Import data only, rebuild ASTs canonically, replay in the C++ kernel, and compare every field.
     local out line summary=()
     out=$(run_audit) || { [[ -n $out ]] && printf '%s\n' "$out" >&2; exit 1; }
 
-    # 4. Defense-in-depth leanchecker replay; print verdicts only after both replays succeed.
+    # Replay every non-Init module in leanchecker and emit verdicts only after both replays succeed.
     while IFS= read -r line; do
         case $line in
             "MOD "*) replay+=("${line#MOD }") ;;
