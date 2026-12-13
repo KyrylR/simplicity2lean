@@ -1,34 +1,8 @@
-import SimplicityCore.Spec.Jets.Elements
-
 import Simplicity2Lean.Certified
 
 open Simplicity
 
 namespace Simplicity2Lean
-
-abbrev ElementsEnv := Simplicity.Elements.Run
-
-def ElementsEnv.scriptCmr (env : ElementsEnv) : Hash256 := env.tap.scriptCmr
-
-/-- Conditions on the spec view of a prepared Elements run.
-Raw buffers and the fee table are implementation details erased by the view.
-Both explicit and confidential amounts are admitted by preparation. -/
-structure ElementsEnv.WF (env : ElementsEnv) : Prop where
-  inputs : ∀ i ∈ env.cache.tx.inputs, ∃ b p a v r, i = Elements.prepareInput b p a v r
-  outputs : ∀ o ∈ env.cache.tx.outputs, ∃ a v n s r p, o = Elements.prepareOutput a v n s r p
-  counts : env.cache.tx.inputs.length < 2 ^ 32 ∧ env.cache.tx.outputs.length < 2 ^ 32
-  hashes : env.cache = Elements.prepareCache env.cache.tx
-  current : env.ix.toNat < env.cache.tx.inputs.length
-  path : env.tap.path.length ≤ 128
-  computed : env = Elements.run env.cache env.tap env.genesis env.ix
-
-abbrev ElementsTrace := List (JetCall ElementsJet)
-
-/-- A valid BIP-340 signature by `pk` over `env.sigAllHash` was verified during execution. -/
-def SignedBy (pk : Nat) (env : ElementsEnv) (tr : ElementsTrace) : Prop :=
-  ∃ r s, ⟨.core (.curve .bip0340Verify),
-    ((SecpJet.write pk, CoreJet.ofHash256 env.sigAllHash), r, s), ()⟩ ∈ tr ∧
-    Secp.bip0340Verify pk env.sigAllHash.toBitVec.toNat (SecpJet.read r) (SecpJet.read s) = true
 
 theorem SignedBy.mono {pk : Nat} {env : ElementsEnv} {tr₁ tr₂ : ElementsTrace}
     (sub : tr₁ ⊆ tr₂) : SignedBy pk env tr₁ → SignedBy pk env tr₂ :=
@@ -38,13 +12,6 @@ abbrev ElementsCertified (H : Hash256) (k : Skel ElementsJet)
     (P : ElementsEnv → ElementsTrace → Prop) : Prop :=
   Certified ElementsJet.jetSem H k
     (fun (env : ElementsEnv) tr => env.WF → env.scriptCmr = H → P env tr)
-
-abbrev ElementsSound (H : Hash256) (k : Skel ElementsJet)
-    (P : ElementsEnv → ElementsTrace → Prop) : Prop :=
-  ∀ (env : ElementsEnv) (t : Term ElementsJet .unit .unit),
-    env.WF → env.scriptCmr = H → Merkle.cmr ElementsJet.jetRoot t = H →
-    eval ElementsJet.jetSem env t () = some () →
-    P env (evalTrace ElementsJet.jetSem env t () []) ∨ Collision ElementsJet.jetRoot k t
 
 abbrev ElementsLive {W : Type} (H : Hash256) (k : Skel ElementsJet)
     (prog : W → Term ElementsJet .unit .unit) : Prop :=
@@ -119,20 +86,18 @@ theorem elements_certified_of_wp (h : k.cmr ElementsJet.jetRoot = H)
 theorem elements_certified_sound (hc : ElementsCertified H k P) : ElementsSound H k P :=
   fun env t wf hs h he => (certified_sound elementsJet_injective hc env t h he).imp_left (· wf hs)
 
+/-- Discharge the reviewer's statement without exposing generator-specific names. -/
+theorem claim_of_certified_live {W : Type} {prog : W → Term ElementsJet .unit .unit}
+    (safe : ElementsCertified H k P) (live : ElementsLive H k prog) : Claim H P := by
+  obtain ⟨env, w, wf, he, ha, hs⟩ := live
+  have root := (agree_cmr ha).symm.trans safe.1
+  have policy := safe.2 env (prog w) ha hs wf he
+  exact ⟨k, safe.1, elements_certified_sound safe, env, prog w, wf, he, root, ha, hs, policy⟩
+
 -- Generate equation lemmas here so downstream modules cannot acquire them.
 private theorem eqns_owned : True :=
-  let _ := @ElementsEnv.eq_1
-  let _ := @ElementsEnv.eq_def
-  let _ := @ElementsEnv.scriptCmr.eq_1
-  let _ := @ElementsEnv.scriptCmr.eq_def
-  let _ := @ElementsTrace.eq_1
-  let _ := @ElementsTrace.eq_def
-  let _ := @SignedBy.eq_1
-  let _ := @SignedBy.eq_def
   let _ := @ElementsCertified.eq_1
   let _ := @ElementsCertified.eq_def
-  let _ := @ElementsSound.eq_1
-  let _ := @ElementsSound.eq_def
   let _ := @ElementsLive.eq_1
   let _ := @ElementsLive.eq_def
   trivial

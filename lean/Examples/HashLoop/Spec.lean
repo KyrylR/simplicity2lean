@@ -118,15 +118,15 @@ private theorem ev_fw0 {C : Ty} {f : (Ty.prod C (.word 0)).Sem → Batch}
 
   cases hl : (f (c, .inl ())).2 with
   | true =>
-    simp only [hl, cond_true] at hadd ⊢
+    simp only [hl, Bool.cond_true] at hadd ⊢
     have ⟨hs', e₁, f₁⟩ := h env (c, .inl ()) s s' tr hs hadd
-    simp only [hl, cond_true] at e₁ f₁
+    simp only [hl, Bool.cond_true] at e₁ f₁
     exact ⟨hs', Runs.bind e₁ ⟨rfl, rfl⟩ ⟨rfl, f₁⟩⟩
   | false =>
-    simp only [hl, cond_false, ctx8Add_append] at hadd ⊢
+    simp only [hl, Bool.cond_false, ctx8Add_append] at hadd ⊢
     obtain ⟨s₁, h₁, h₂⟩ := Option.bind_eq_some_iff.mp hadd
     have ⟨hs₁, e₁, _⟩ := h env (c, .inl ()) s s₁ tr hs h₁
-    simp only [hl, cond_false] at e₁
+    simp only [hl, Bool.cond_false] at e₁
     exact (h env (c, .inr ()) s₁ s' _ hs₁ h₂).imp_right (Runs.bind e₁ ⟨rfl, rfl⟩)
 
 private theorem ev_forWhile : ∀ {d : Nat} {C : Ty} {f : (Ty.prod C (.word d)).Sem → Batch}
@@ -167,7 +167,12 @@ private theorem eval_prog (env : ElementsEnv) :
     ev env (prog ⟨⟩) () = some () ∧ Policy env (trOf env (prog ⟨⟩) () []) := by
   have hlen : allBytes.length < 2 ^ 61 := by decide +kernel
   let s := allBytes.foldl Ctx8State.push ctx8Init
-  have hadd : ctx8Add ctx8Init allBytes = some s := if_pos (by simpa [ctx8Init] using hlen)
+  have hadd : ctx8Add ctx8Init allBytes = some s := by
+    unfold ctx8Add
+    split
+    · rfl
+    · rename_i tooLong
+      exact (tooLong (by simpa [ctx8Init] using hlen)).elim
   have hfin : ctx8Finalize s = expectedHash :=
     Option.some.inj (by simpa [hadd, hash_all] using ctx8Finalize_hashBytes allBytes hlen)
 

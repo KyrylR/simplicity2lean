@@ -1,4 +1,4 @@
-import Simplicity2Lean.Elements
+import Simplicity2Lean.Statement
 
 open Simplicity Simplicity2Lean
 

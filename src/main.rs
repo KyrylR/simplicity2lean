@@ -16,16 +16,25 @@ use simplicity::node::Inner::*;
 use simplicity::types::{CompleteBound, Final};
 use simplicity::{BitIter, Cmr, CommitNode, FailEntropy, Tmr};
 
+mod proof;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const MAX_COL: usize = 104;
 
 const USAGE: &str = "\
-Usage: simplicity2lean extract <input> --module <ModulePrefix> --out-dir <dir>
+Usage:
+  simplicity2lean cmr <program>
+  simplicity2lean extract <program> --module <module> --out-dir <dir>
+  simplicity2lean verify <module> --proof <file> [--policy <Policy.lean>]
+      [--program <program>] [--cmr <hex>]
 
-Read a base64 Elements program or plain-text simc output.
-Use - to read from stdin. JSON is unsupported.
-Write Skel.lean and Live.lean to <dir>.";
+Programs are base64 or plain-text simc output. Use - for stdin.
+Extract writes Program.base64, Skel.lean and Live.lean. Verification uses a reviewed Lean policy.
+For Examples.Demo the defaults are lean/Examples/Demo/{Program.base64,Policy.lean}.
+With --cmr alone, no program is read. With --program and --cmr, they must match.
+Verification needs Bash, Git, tar, Elan with Lean 4.35.0, and sha256sum or shasum.
+Only run reviewed policies in a trusted directory. Supply third-party proofs as data.";
 
 fn main() {
     if let Err(e) = run() {
@@ -40,22 +49,23 @@ fn run() -> Result<()> {
     match args.as_slice() {
         [] => println!("{USAGE}"),
         [f] if f == "--help" || f == "-h" => println!("{USAGE}"),
-        [sub, f] if sub == "extract" && (f == "--help" || f == "-h") => println!("{USAGE}"),
+        [_, f] if f == "--help" || f == "-h" => println!("{USAGE}"),
         [f] if f == "--version" || f == "-V" => {
             println!("simplicity2lean {}", env!("CARGO_PKG_VERSION"));
+        }
+        [sub, input] if sub == "cmr" => println!("{}", read_program(Path::new(input))?.root.cmr()),
+        [sub, module, flags @ ..] if sub == "verify" => {
+            let module = module.to_str().ok_or("module name must be valid UTF-8")?;
+            proof::verify(module, flags)?;
         }
         [sub, input, mf, module, of, dir]
             if sub == "extract" && mf == "--module" && of == "--out-dir" && !dir.is_empty() =>
         {
             let module = module.to_str().ok_or("module name must be valid UTF-8")?;
-            let data = match input.to_str() {
-                Some("-") => io::read_to_string(io::stdin()),
-                _ => fs::read_to_string(input),
-            }?;
+            let program = read_program(Path::new(input))?;
+            let (skel, live, stats) = extract(&program.root, module)?;
 
-            let (skel, live, stats) = extract(decode(&data)?.as_ref(), module)?;
-
-            write_outputs(Path::new(dir), &skel, &live)?;
+            write_outputs(Path::new(dir), &skel, &live, &program.encoded)?;
             eprintln!("{stats}");
         }
         _ => return Err(USAGE.into()),
@@ -95,7 +105,22 @@ fn validate_module(module: &str) -> Result<String> {
     }
 }
 
-fn decode(data: &str) -> Result<Arc<CommitNode>> {
+struct Program {
+    root: Arc<CommitNode>,
+    encoded: String,
+}
+
+fn read_program(path: &Path) -> Result<Program> {
+    let data = if path == Path::new("-") {
+        io::read_to_string(io::stdin())?
+    } else {
+        fs::read_to_string(path)
+            .map_err(|e| format!("cannot read program {}: {e}", path.display()))?
+    };
+    parse_program(&data)
+}
+
+fn parse_program(data: &str) -> Result<Program> {
     let section = |hdr: &str| -> Result<Option<&str>> {
         let mut lines = data.lines().map(str::trim);
         if !lines.any(|l| l == hdr) {
@@ -136,60 +161,63 @@ fn decode(data: &str) -> Result<Arc<CommitNode>> {
         }
     }
 
-    Ok(root)
+    Ok(Program {
+        root,
+        encoded: format!("{b64}\n"),
+    })
 }
 
-// Stage both files and roll back Skel.lean if committing Live.lean fails so the pair stays matched.
-fn write_outputs(dir: &Path, skel: &str, live: &str) -> Result<()> {
-    #[derive(Clone, Copy)]
-    enum Undo {
-        None,
-        RestoreSkel,
-        RemoveSkel,
-    }
-
+// Stage a complete extraction. Preserve the previous set on a failed rename.
+fn write_outputs(dir: &Path, skel: &str, live: &str, program: &str) -> Result<()> {
+    let files = [
+        ("Skel.lean", skel),
+        ("Live.lean", live),
+        ("Program.base64", program),
+    ];
     fs::create_dir_all(dir)?;
-    let (s_out, l_out) = (dir.join("Skel.lean"), dir.join("Live.lean"));
-    if s_out.is_dir() {
-        return Err("Skel.lean target is a directory".into());
-    }
+    let stage = dir.join(".simplicity2lean.tmp");
+    fs::create_dir(&stage)?;
 
-    let (s_tmp, l_tmp) = (dir.join(".Skel.lean.tmp"), dir.join(".Live.lean.tmp"));
-    let s_bak = dir.join(".Skel.lean.bak");
-    let rollback = |e: io::Error, undo: Undo| -> Box<dyn std::error::Error> {
-        let _ = fs::remove_file(&s_tmp);
-        let _ = fs::remove_file(&l_tmp);
-
-        let restore = match undo {
-            Undo::None => Ok(()),
-            Undo::RestoreSkel => fs::rename(&s_bak, &s_out),
-            Undo::RemoveSkel => fs::remove_file(&s_out),
-        };
-
-        match restore {
-            Ok(()) => e.into(),
-            Err(re) => format!("{e} (rollback failed: {re})").into(),
+    let mut undo = Vec::new();
+    let mut install = || -> io::Result<()> {
+        for (name, data) in files {
+            fs::write(stage.join(name), data)?;
         }
+        for (name, _) in files {
+            let dest = dir.join(name);
+            if dest.is_dir() {
+                return Err(io::Error::other(format!("{name} target is a directory")));
+            }
+            let backup = stage.join(format!("{name}.old"));
+            let prior = match fs::rename(&dest, &backup) {
+                Ok(()) => Some(backup),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            undo.push((dest.clone(), prior));
+            fs::rename(stage.join(name), &dest)?;
+        }
+        Ok(())
     };
 
-    fs::write(&s_tmp, skel).map_err(|e| rollback(e, Undo::None))?;
-    fs::write(&l_tmp, live).map_err(|e| rollback(e, Undo::None))?;
-
-    let (on_skel, on_live) = match s_out.symlink_metadata().is_ok() {
-        true => {
-            fs::rename(&s_out, &s_bak).map_err(|e| rollback(e, Undo::None))?;
-            (Undo::RestoreSkel, Undo::RestoreSkel)
+    if let Err(err) = install() {
+        for (dest, prior) in undo.into_iter().rev() {
+            let result = match prior {
+                Some(backup) => fs::rename(backup, dest),
+                None if dest.try_exists()? => fs::remove_file(dest),
+                None => Ok(()),
+            };
+            result.map_err(|e| {
+                format!(
+                    "{err} (rollback failed: {e}, backups in {})",
+                    stage.display()
+                )
+            })?;
         }
-        false => (Undo::None, Undo::RemoveSkel),
-    };
-
-    fs::rename(&s_tmp, &s_out).map_err(|e| rollback(e, on_skel))?;
-    fs::rename(&l_tmp, &l_out).map_err(|e| rollback(e, on_live))?;
-
-    if matches!(on_live, Undo::RestoreSkel) {
-        let _ = fs::remove_file(&s_bak);
+        fs::remove_dir_all(stage)?;
+        return Err(err.into());
     }
-
+    fs::remove_dir_all(stage)?;
     Ok(())
 }
 

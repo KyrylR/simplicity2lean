@@ -6,13 +6,17 @@ rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/KyrylR/simplicity2lean"
 readme = "README.md"
-description = "Extract Simplicity programs into Lean 4 skeletons and typed spend templates"
+description = "Extract Simplicity programs and verify Lean 4 proofs against a reviewed Elements policy"
 keywords = ["simplicity", "lean4", "formal-verification", "bitcoin", "elements"]
 categories = ["command-line-utilities", "cryptography::cryptocurrencies", "development-tools"]
-include = ["/src/**", "/README.md", "/LICENSE", "/LICENSES/*.txt"]
+include = [
+    "/src/**", "/README.md", "/LICENSE", "/LICENSES/*.txt",
+    "/lean/Simplicity2Lean/Statement.lean", "/lean/lake-manifest.json", "/proof/roots",
+    "/proof/Check.lean", "/proof/lean-toolchain",
+]
 
 [lints.rust]
 unsafe_code = "forbid"
 
 [dependencies]
-rust4simplicity = { version = "0.10.2", default-features = false, features = ["elements", "base64"] }
+rust4simplicity = { version = "0.10.3", default-features = false, features = ["elements", "base64"] }

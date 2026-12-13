@@ -1,7 +1,7 @@
 # Verified SimplicityHL Examples
 
 Four SimplicityHL contracts compiled with `simc`, extracted with `simplicity2lean`, and formally verified in Lean 4 for both safety (`ElementsCertified` / `ElementsSound`) and spend-path liveness (`ElementsLive`).
-Run `just check` from the repository root to verify them all.
+Run `just verify P2PK` to check safety and liveness together against the saved program. Run `just check` for all four source audits.
 
 ## Contracts
 
@@ -29,17 +29,17 @@ An inductive proof handles the loop structure and pairs with a kernel-checked `S
 
 ## Regeneration
 
-Install the matching `simc` compiler and regenerate all eight `Skel.lean` and `Live.lean` files from the repository root (`p2pk` passes `-a p2pk.args`, `last_will` passes `-Z enums`).
+Install the matching `simc` compiler and regenerate all four programs, skeletons and live templates from the repository root (`p2pk` passes `-a p2pk.args`, `last_will` passes `-Z enums`).
 
 ```sh
 cargo install simplicityhl --version 0.10.0 --locked
 just extract-examples
-git diff --exit-code HEAD -- 'lean/Examples/*/Skel.lean' 'lean/Examples/*/Live.lean'
+git diff --exit-code HEAD -- 'lean/Examples/*/Skel.lean' 'lean/Examples/*/Live.lean' 'lean/Examples/*/Program.base64'
 ```
 
 ## Layout
 
 - `examples/<name>/` holds verbatim SimplicityHL inputs (`.simf` and optional `.args`).
-- `lean/Examples/<Name>/` holds generated `Skel.lean` / `Live.lean` and handwritten `Policy.lean` / `Spec.lean` (see [How it works](../README.md#how-it-works)).
+- `lean/Examples/<Name>/` holds `Program.base64`, generated `Skel.lean` / `Live.lean` and handwritten `Policy.lean` / `Spec.lean` (see [How it works](../README.md#how-it-works)).
 - `lean/Examples/Common.lean` holds shared untrusted proof helpers imported only by `Spec.lean`, never by `Policy.lean`.
 - `lean/Examples.lean` aggregates all four `Spec` modules for the default Lake build.

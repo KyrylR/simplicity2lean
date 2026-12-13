@@ -8,7 +8,7 @@ autoImplicit = false
 [[require]]
 name = "simplicity-spec"
 git = "https://github.com/KyrylR/rust4simplicity"
-rev = "ddcfc7a8c163d0e18028cbc8c58de6e86f52891c"
+rev = "ffe45a6a26c2208cb86820a6706e1e4667a47f71"
 subDir = "rust/crates/core/proofs/spec"
 
 [[lean_lib]]

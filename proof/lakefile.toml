@@ -1,0 +1,13 @@
+name = "portable"
+[leanOptions]
+autoImplicit = false
+[[lean_lib]]
+name = "SimplicityCore"
+roots = ["SimplicityCore.Spec"]
+srcDir = "../lean/.lake/packages/simplicity-spec/rust/crates/core/proofs/lean"
+[[lean_lib]]
+name = "Simplicity2Lean"
+srcDir = "../lean"
+[[lean_lib]]
+name = "Examples"
+srcDir = "../lean"

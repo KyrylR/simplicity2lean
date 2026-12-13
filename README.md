@@ -1,78 +1,91 @@
 # simplicity2lean
 
-Extract Simplicity programs into Lean 4, prove what every successful spend enforces, and construct a spend witness against the formal Elements semantics from `rust4simplicity`.
-Supports `1 ⊢ 1` Elements programs and rejects `disconnect`, non-zero `fail` entropy, opaque hidden commitments, and deprecated jets.
+Prove what every successful execution of a Simplicity program must do and exhibit one successful execution in the formal Elements model. The verifier derives the commitment Merkle root (CMR) from the program with `rust4simplicity`. You choose the policy.
 
-## Extract a program
+## Verify an example
 
-The crates.io package requires Rust 1.88+ and ships only the Rust CLI, reading raw base64 or plain-text `simc` output to generate `Skel.lean` and `Live.lean`.
-
-```sh
-cargo install simplicity2lean --locked
-printf '%s\n' '1JtLzfMz987l3WKtAxSudDhYOBTf5tlucUbKz5QK2LfAvMAjgMAqcUbGAgA=' \
-  | simplicity2lean extract - --module Demo --out-dir Demo
-```
-
-Inside a checkout of this repo, use `just extract MyContract examples/my_contract/my_contract.simf` (or `cargo run --locked -- extract` directly) to match the checked-in proofs.
-Add `Policy.lean` and `Spec.lean`, iterate quickly with `cd lean && lake build --wfail Examples.MyContract.Spec`, import `Examples.MyContract.Spec` from `lean/Examples.lean` for the default build, and verify explicitly with `just verify Examples.MyContract.certified <cmr-hex>`.
-
-## Verify the examples
-
-Verifying the Lean 4 proofs requires a repo checkout plus Rust 1.88+ (`rustfmt`, Clippy), Bash, Git, `just`, and `elan`.
-`simc` is only needed to compile `.simf` files or regenerate the example outputs.
+From a trusted checkout of this revision, use Rust 1.88+, Bash, Git, tar, `sha256sum` or `shasum`, Elan and `just`. The author build and original audit use Lean 4.31.0. Proof exchange uses Lean 4.35.0 for its declaration export and replay tools.
 
 ```sh
-git clone https://github.com/KyrylR/simplicity2lean && cd simplicity2lean && just check
-
-# Verify one safety certificate against its 64-hex commitment Merkle root (CMR)
-just verify Examples.LastWill.certified \
-  37050f405a0bd8397864bacfa5ea4a20584d056825c64a7eaf557982df1ee7de
+elan toolchain install "$(cat lean/lean-toolchain)"
+elan toolchain install "$(cat proof/lean-toolchain)"
+just verify P2PK
 ```
 
-Four verified SimplicityHL contracts (`p2pk`, `p2ms`, `last_will`, `hash_loop`) live in [`examples/`](examples/README.md) with their CMRs, DAG sizes, and regeneration steps.
-In `last_will`, `hot_key_fee_drain_live` proves a successful hot-key execution in the formal Elements model where the refresh covenant passes while assigning the full 1 L-BTC balance to fees.
+This exports `target/proofs/P2PK.ndjson` and checks it against [Alice's signature policy](lean/Examples/P2PK/Policy.lean) and the [saved program](lean/Examples/P2PK/Program.base64). The final receipt records the CMR, how it was obtained, the spec revision, the kernels and the two file digests. A cold check builds the reviewer’s definitions in a private directory and can take several minutes.
+
+**A locally computed root identifies the supplied program’s commitment.** If you need a claim about an existing output, authenticate the intended commitment separately, for example from your wallet’s reviewed contract record. Check that the output commits to that leaf and account for other script paths or a key path. A root bundled by the proof author offers no independent confirmation. To check both the saved program and a pin, pass the pin as the second argument.
+
+```sh
+just verify P2PK 1abc423d746ee0fff5bb8ad259bec3b89d319f08a425d6b8092e9c1c5ec7d465
+```
+
+## Review someone else's proof
+
+Ask the author to run `just prove P2PK` and send the NDJSON file. In your own checkout, use `just review P2PK /path/to/P2PK.ndjson` with your own policy and program. An optional final pin checks both. Only `prove` and the combined `just verify` run the author build.
+
+For a standalone review, install the CLI from this revision with `cargo install --path . --locked`. The reviewer needs Elan with the portable toolchain and the system tools above. Run the installed executable from a trusted directory with your reviewed policy and the program you want checked.
+
+```sh
+simplicity2lean verify Examples.P2PK --proof P2PK.ndjson \
+    --policy Policy.lean --program Program.base64
+```
+
+| Reviewer input | How the verifier selects the claim |
+| --- | --- |
+| No commitment flags | Decode `lean/Examples/P2PK/Program.base64` with `rust4simplicity` |
+| `--program FILE` | Decode that file, or read stdin with `-` |
+| `--cmr HEX` alone | Use the 64 hex digits directly, without reading a program |
+| Both flags | Require the decoded program to match the pin before replay |
+
+The default policy is `lean/Examples/P2PK/Policy.lean`. It must define `Examples.P2PK.Policy` and should import only `Simplicity2Lean.Statement`. Other module names map to paths the same way. The verifier fetches the pinned Git revision of `rust4simplicity`. For offline use set `SIMPLICITY_SPEC_REPO` to a trusted local clone containing that revision. It reads the committed tree, ignoring working changes.
 
 ## How it works
 
-Each verified contract pairs two generated files with two handwritten files, plus optional shared helpers such as `lean/Examples/Common.lean`.
+The reviewer constructs [`Claim H Policy`](lean/Simplicity2Lean/Statement.lean) before comparing the exported theorem. The proof must exhibit one skeleton committing to `H` and establish both properties.
 
-- `Skel.lean` holds the closed commitment DAG (`skel`), canonical `cmr`, and kernel-checked `skel_cmr`.
-- `Live.lean` holds the unpruned typed spend template (`Witness`, `prog`, `prog_agree`).
-- `Policy.lean` defines the isolated `Policy : ElementsEnv → ElementsTrace → Prop` specification.
-- `Spec.lean` proves safety (`ElementsCertified`) and optional spend-path liveness (`ElementsLive`).
+- **Safety.** For every well-formed Elements environment with script CMR `H` and every typed program with CMR `H` that evaluates to success, the policy holds on the executed jet trace or there is a path to two distinct commitment heads with the same hash. Ruling out that alternative relies on collision resistance.
+- **Liveness.** Some well-formed environment and typed program with that same CMR agree with the skeleton, execute successfully and satisfy the policy. This rules out a proof that relies on every execution failing.
 
-`ElementsCertified H skel Policy` proves `skel` commits to CMR `H` and every successful run agreeing with `skel` on a well-formed `ElementsEnv` (`env.WF`, `env.scriptCmr = H`) satisfies `Policy`.
-`ElementsLive H skel prog` exhibits a well-formed environment committing to `H` and a witness on which `prog` succeeds and agrees with `skel`.
+Both claims use the pinned Elements semantics. They establish neither transaction admission nor spendability of a specific output. A policy can also omit an economic constraint. The [LastWill example](examples/README.md#last_will--171-dag-nodes) proves that its refresh covenant can succeed while the entire balance goes to fees.
 
-Both `just verify` and `just check` replay the selected proof modules through the Lean kernel and `leanchecker`.
-`just verify` mechanically checks one `ElementsCertified` theorem signature, canonical CMR binding, and `Policy` import isolation.
-`just check` runs the Rust suite, full-repo hygiene audit, and `just verify` across all four examples, replaying their `live` theorems too.
+## Trust boundary and audit
 
-For **any** `1 ⊢ 1` Simplicity program `t` with CMR `H` evaluating to `some ()` on a well-formed `ElementsEnv` (`env.WF`, `env.scriptCmr = H`), `elements_certified_sound` upgrades `ElementsCertified` to `ElementsSound`, showing that either the jet trace satisfies `Policy` or `t` exhibits unequal commitment heads with the same SHA-256 hash against `skel`.
+| What you rely on | What it determines |
+| --- | --- |
+| Your policy and choice of program or authenticated CMR | Which property and which commitment you asked about |
+| [Statement](lean/Simplicity2Lean/Statement.lean), `Init` and the imported `SimplicityCore.Spec` definitions | What execution, the jet trace, a collision and success mean |
+| [Reviewer CLI](src/proof.rs), [driver](src/verify.sh), [comparison](proof/Check.lean), [primitive list](proof/roots), pinned toolchain and local build environment | Which statement is built and checked and how the result is reported |
+| [Program decoder](src/main.rs) and `rust4simplicity` in program mode | Mapping the supplied bytes to the CMR. Pin-only review skips this step |
 
-```lean
-Policy env (evalTrace ElementsJet.jetSem env t () [])
-  ∨ Collision ElementsJet.jetRoot skel t
+Program mode calls `CommitNode::decode::<_, Elements>` and `.cmr()`. The [high-level adapter](https://github.com/KyrylR/rust4simplicity/blob/ffe45a6a26c2208cb86820a6706e1e4667a47f71/rust/crates/simplicity/src/lib.rs#L3-L7) reconstructs the graph and finalizes types outside the proofs for `simplicity-core`. Lean checks a commitment computed over the proved skeleton. The equality between the input bytes’ intended meaning and the Rust decoder’s result remains a separate assumption. The CMR omits witness values and the delegated right child of `disconnect`.
+
+The [comparison](proof/Check.lean) checks the exact theorem type and the definitions behind it, including the policy, kernel primitives and permitted axiom signatures. The only permitted axioms are `propext` and `Quot.sound`. The same copied NDJSON must pass `leanchecker` and Nanoda. The two kernels ship together, so you still trust the toolchain distribution.
+
+The author’s `simc`, extractor, generated files, proof helpers, tactics, `Spec.lean` and export script can be wrong without changing what the reviewer asks. The verifier imports no author-supplied Lean sources or `.olean` files. **Policy files are executable Lean source.** Review them locally, including imports. Use resource limits and isolation for untrusted inputs. A private build directory does not sandbox the parsers or kernels.
+
+### Existing source audit
+
+`just check` runs Rust tests, formatting, Clippy, the Lean 4.31 project hygiene audit and four pinned safety checks. `just check-portable` exercises the proof exchange separately. For a safety theorem without a liveness proof, `just verify Examples.P2PK.certified` derives the CMR from the saved program. The original two-argument form uses the supplied root directly.
+
+```sh
+just verify Examples.LastWill.certified \
+    37050f405a0bd8397864bacfa5ea4a20584d056825c64a7eaf557982df1ee7de
 ```
 
-## Trust boundary & audit
+This path trusts [the audit script](scripts/lean-audit.sh), the full `Simplicity2Lean` library, the reviewed policy, `Init`, the pinned spec and the Lean 4.31 toolchain. It checks the spec tree digest, declaration ownership, imports and theorem shape, restricts axioms to `propext` and `Quot.sound`, and replays declarations and modules. Lake builds can execute arbitrary code and `.olean` deserialization assumes well-formed files. Prefer portable review for third-party proofs. Keep any legacy `--no-build` audits of third-party objects inside isolation.
 
-- **Untrusted.** `simc`, the `simplicity2lean` CLI, generated `Skel.lean` / `Live.lean`, and handwritten `Spec.lean` / shared helpers stay outside the trusted computing base (TCB).
-- **Trusted.** The Lean 4 toolchain (`lean`, `lake`, `leanchecker`, and the elaborator for trusted modules), `scripts/lean-audit.sh`, `Init`, `SimplicityCore.Spec`, `Simplicity2Lean` (`lean/Simplicity2Lean/`), and the reviewed `Policy.lean` form the TCB.
+## Author a contract
 
-Lake builds run arbitrary build-time code (`#eval`, macros), and `.olean` deserialization assumes well-formed binaries.
-Follow these steps to audit untrusted proofs safely.
+```sh
+just extract MyContract examples/my_contract/my_contract.simf
+cargo run --quiet --locked -- cmr lean/Examples/MyContract/Program.base64
+```
 
-1. Build the contract in an isolated sandbox with this repo, scripts, toolchain, and kernel read-only while keeping build output directories writable.
-2. Copy only untrusted `.olean` files (preserving module paths, including shared helpers, and excluding `Policy.olean`, `.olean.server`, `.olean.private`, and `.ir`) into `lean/.lake/build/lib/lean/` of a clean workspace with your reviewed `Policy.lean`.
-3. Run `./scripts/lean-audit.sh verify --no-build lean <Thm> <cmr-hex>` so untrusted modules are not rebuilt while trusted roots and `Policy.lean` are rebuilt cleanly.
+The CLI reads base64 or plain-text `simc` output and checks any supplied CMR header. Extraction accepts `1 ⊢ 1` Elements programs and rejects `disconnect`, nonzero `fail` entropy, opaque hidden commitments and deprecated jets.
 
-### Audit layers
-
-- **Source integrity & hygiene.** Computes the `simplicity-spec` tree digest directly from disk and uses a local Lake path override for an existing checkout (initial dependency acquisition still uses ordinary Lake and Git). Rebuilds `SimplicityCore.Spec`, `Simplicity2Lean`, and (in `verify` mode) `<Contract>.Policy` with Lake's artifact cache disabled, rejecting symlinks, non-canonical paths, unexpected `.olean.server`/`.olean.private`/`.ir` files, module-system flags, and untrusted duplicate declarations.
-- **Declaration & contract checks.** Restricts axioms to `Init`'s `propext` and `Quot.sound`, forbids foreign trusted-prefix declarations in untrusted modules, and forbids `unsafe`, `opaque`, and `partial` defs outside `Init` except safe-parent `_unsafe_rec` helpers. In `verify` mode, checks that `<Thm>` is monomorphic, binds `ElementsCertified` to the canonical CMR definition matching `<cmr-hex>`, uses a `<Contract>.Policy` importing only trusted modules, and emits a structured receipt with premises, guarantee, reachable axioms, and replay command.
-- **Canonical replay.** Rebuilds untrusted ASTs and primitives from scratch, replays every non-partial untrusted declaration through the C++ Lean kernel with exact `Expr.equal` comparison (validating permitted `_unsafe_rec` helpers separately), and replays every non-`Init` module in `leanchecker`.
+Extraction saves the program alongside `Skel.lean` (including the kernel-checked `skel_cmr`) and `Live.lean` (the typed witness template). Write `Policy.lean` and prove `certified` and `live` in `Spec.lean` as in the [examples](examples/README.md). Add the spec import to `lean/Examples.lean` for the default build. Run `just verify MyContract` to export and check the combined theorem.
 
 ## License
 
-Dual-licensed under [Apache-2.0](LICENSES/Apache-2.0.txt) or [MIT](LICENSES/MIT.txt); see [LICENSE](LICENSE) for details.
+Dual-licensed under [Apache-2.0](LICENSES/Apache-2.0.txt) or [MIT](LICENSES/MIT.txt). See [LICENSE](LICENSE) for details.

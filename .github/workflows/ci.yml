@@ -15,7 +15,9 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
+    env:
+      LEAN_NUM_THREADS: 2
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -45,6 +47,7 @@ jobs:
             797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
           "$tmp/elan-init" -y --no-modify-path --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$(cat lean/lean-toolchain)"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat proof/lean-toolchain)"
 
           fetch_and_unpack just.tar.gz \
             https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz \
@@ -55,3 +58,6 @@ jobs:
 
       - name: Run just check
         run: just check
+
+      - name: Verify portable proofs
+        run: just check-portable

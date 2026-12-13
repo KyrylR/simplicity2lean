@@ -9,8 +9,8 @@ export LAKE_ARTIFACT_CACHE=false
 unset LAKE_CACHE_DIR
 
 # Pinned SHA-256 over all simplicity-spec Lean sources in sorted path order plus the three spec manifests.
-SPEC_REV="ddcfc7a8c163d0e18028cbc8c58de6e86f52891c"
-SPEC_TREE_SHA256="bbf4692dd031642897907c222a45dd7319d4042260d499a129b7f159a439bd01"
+SPEC_REV="ffe45a6a26c2208cb86820a6706e1e4667a47f71"
+SPEC_TREE_SHA256="426bfe07e36834b51b3d2cf208c90151b39f14809268f0b3b54417665ee5db31"
 DIGEST=(sha256sum)
 command -v sha256sum >/dev/null || DIGEST=(shasum -a 256)
 

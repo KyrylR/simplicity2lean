@@ -14,6 +14,10 @@ type N<'a> = Arc<ConstructNode<'a>>;
 const P2PK: &str = "1JtLzfMz987l3WKtAxSudDhYOBTf5tlucUbKz5QK2LfAvMAjgMAqcUbGAgA=";
 const CMR: &str = "1abc423d746ee0fff5bb8ad259bec3b89d319f08a425d6b8092e9c1c5ec7d465";
 
+fn decode(data: &str) -> Result<Arc<CommitNode>> {
+    Ok(parse_program(data)?.root)
+}
+
 fn lake(args: &[&str]) -> Command {
     let mut cmd = Command::new("lake");
     cmd.current_dir("lean").args(args);
@@ -128,9 +132,10 @@ fn elements_catalog() -> Result<()> {
 #[test]
 fn p2pk_canonical_cmr_and_output() -> Result<()> {
     let root = decode(P2PK)?;
-    let block = decode(&format!("Program:\r\n{P2PK}\r\nCMR:\r\n{CMR}\r\n"))?;
+    let block = parse_program(&format!("Program:\r\n{P2PK}\r\nCMR:\r\n{CMR}\r\n"))?;
+    assert_eq!(block.encoded, format!("{P2PK}\n"));
     assert_eq!(
-        (root.cmr().to_string(), block.cmr()),
+        (root.cmr().to_string(), block.root.cmr()),
         (CMR.into(), root.cmr())
     );
 
@@ -142,6 +147,7 @@ fn p2pk_canonical_cmr_and_output() -> Result<()> {
         let read_lf =
             |p| -> io::Result<String> { Ok(fs::read_to_string(p)?.replace("\r\n", "\n")) };
 
+        assert_eq!(block.encoded, read_lf("lean/Examples/P2PK/Program.base64")?);
         assert_eq!(skel, read_lf("lean/Examples/P2PK/Skel.lean")?);
         assert_eq!(live, read_lf("lean/Examples/P2PK/Live.lean")?);
     }
@@ -357,11 +363,10 @@ fn write_outputs_rollback() -> Result<()> {
     let dir = env::temp_dir().join(format!("simplicity2lean-rollback-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let (s_out, l_out) = (dir.join("Skel.lean"), dir.join("Live.lean"));
-    let temps = [".Skel.lean.tmp", ".Live.lean.tmp", ".Skel.lean.bak"].map(|f| dir.join(f));
-    let clean = || temps.iter().all(|p| !p.exists());
+    let clean = || !dir.join(".simplicity2lean.tmp").exists();
 
     for (s, l) in [("old skel", "old live"), ("v2 skel", "v2 live")] {
-        write_outputs(&dir, s, l)?;
+        write_outputs(&dir, s, l, P2PK)?;
 
         assert_eq!(
             (fs::read_to_string(&s_out)?, fs::read_to_string(&l_out)?),
@@ -370,18 +375,27 @@ fn write_outputs_rollback() -> Result<()> {
         assert!(clean());
     }
 
+    let wire = dir.join("Program.base64");
+    assert_eq!(fs::read_to_string(&wire)?, P2PK);
+    fs::remove_file(&wire)?;
+    fs::create_dir(&wire)?;
+    assert!(write_outputs(&dir, "new skel", "new live", "changed").is_err());
+    assert_eq!(fs::read_to_string(&s_out)?, "v2 skel");
+    assert_eq!(fs::read_to_string(&l_out)?, "v2 live");
+    assert!(wire.is_dir() && clean());
+
     fs::remove_file(&l_out)?;
     fs::create_dir(&l_out)?;
-    assert!(write_outputs(&dir, "new skel", "new live").is_err());
+    assert!(write_outputs(&dir, "new skel", "new live", "changed").is_err());
     assert_eq!(fs::read_to_string(&s_out)?, "v2 skel");
     assert!(l_out.is_dir() && clean());
 
     fs::remove_file(&s_out)?;
-    assert!(write_outputs(&dir, "new skel", "new live").is_err());
+    assert!(write_outputs(&dir, "new skel", "new live", "changed").is_err());
     assert!(!s_out.exists() && l_out.is_dir() && clean());
 
     fs::create_dir(&s_out)?;
-    assert!(write_outputs(&dir, "new skel", "new live").is_err());
+    assert!(write_outputs(&dir, "new skel", "new live", "changed").is_err());
     assert!(s_out.is_dir());
 
     fs::remove_dir_all(&dir)?;

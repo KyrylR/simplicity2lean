@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# Run the full CI suite
+# Run the Rust tests and the original source audit
 check: rust verify-hygiene verify-examples
 
 # Check formatting, Lean prerequisite, Rust tests, and clippy
@@ -19,9 +19,45 @@ lean:
 verify-hygiene:
     ./scripts/lean-audit.sh lean
 
-# Verify one safety certificate against its 64-hex CMR
-verify thm cmr:
-    ./scripts/lean-audit.sh verify lean {{ quote(thm) }} {{ quote(cmr) }}
+# Export safety and liveness for the reviewer
+prove name:
+    ./scripts/prove.sh {{ quote(name) }}
+
+# Check an export against the local program and reviewed policy
+[positional-arguments]
+review name proof cmr="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    name=$1
+    proof=$2
+    pin=$3
+    set --
+    if [[ -n $pin ]]; then set -- --cmr "$pin"; fi
+    cache=lean/.lake/packages/simplicity-spec
+    if [[ -d $cache ]]; then export SIMPLICITY_SPEC_REPO="$cache"; fi
+    cargo run --quiet --locked -- verify "Examples.$name" --proof "$proof" \
+        --program "lean/Examples/$name/Program.base64" "$@"
+
+# Prove and check one example, or replay a named safety theorem using the original audit
+[positional-arguments]
+verify name cmr="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ $1 == *.* ]]; then
+        root=$2
+        module=${1%.*}
+        if [[ -z $root ]]; then
+            root=$(cargo run --quiet --locked -- cmr "lean/${module//.//}/Program.base64")
+            echo "CMR from rust4simplicity, no external pin" >&2
+        fi
+        exec ./scripts/lean-audit.sh verify lean "$1" "$root"
+    fi
+    ./scripts/prove.sh "$1"
+    just review "$1" "target/proofs/$1.ndjson" "$2"
+
+# Exercise proof exchange and rejection paths
+check-portable:
+    ./scripts/test-proof.sh
 
 # Verify all four example certificates
 verify-examples: \
@@ -37,7 +73,7 @@ extract name +args:
     simc "$@" | cargo run --quiet --locked -- extract - \
         --module "Examples.$name" --out-dir "lean/Examples/$name"
 
-# Re-extract generated example Skel.lean and Live.lean files with simc
+# Regenerate example programs, skeletons and live templates with simc
 extract-examples: \
     (extract "P2PK" "-a" "examples/p2pk/p2pk.args" "examples/p2pk/p2pk.simf") \
     (extract "P2MS" "examples/p2ms/p2ms.simf") \
