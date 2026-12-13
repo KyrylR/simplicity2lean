@@ -196,6 +196,7 @@ fn invalid_input_and_module() {
         "Std.Foo",
         "Lean.Foo",
         "Lake.Foo",
+        "Simplicity.Foo",
         "SimplicityCore.Spec",
         "Simplicity2Lean.Foo",
     ];

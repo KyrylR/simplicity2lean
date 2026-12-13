@@ -13,8 +13,8 @@ printf '%s\n' '1JtLzfMz987l3WKtAxSudDhYOBTf5tlucUbKz5QK2LfAvMAjgMAqcUbGAgA=' \
   | simplicity2lean extract - --module Demo --out-dir Demo
 ```
 
-Inside a checkout of this repo, use `cargo run --locked -- extract` to match the checked-in proofs.
-Generate into `lean/Examples/MyContract` with `--module Examples.MyContract`, add `Policy.lean` and `Spec.lean`, import `Examples.MyContract.Spec` from `lean/Examples.lean` for the default build, and verify explicitly with `just verify`.
+Inside a checkout of this repo, use `just extract MyContract examples/my_contract/my_contract.simf` (or `cargo run --locked -- extract` directly) to match the checked-in proofs.
+Add `Policy.lean` and `Spec.lean`, iterate quickly with `cd lean && lake build --wfail Examples.MyContract.Spec`, import `Examples.MyContract.Spec` from `lean/Examples.lean` for the default build, and verify explicitly with `just verify Examples.MyContract.certified <cmr-hex>`.
 
 ## Verify the examples
 
@@ -70,7 +70,7 @@ Follow these steps to audit untrusted proofs safely.
 ### Audit layers
 
 - **Source integrity & hygiene.** Computes the `simplicity-spec` tree digest directly from disk and uses a local Lake path override for an existing checkout (initial dependency acquisition still uses ordinary Lake and Git). Rebuilds `SimplicityCore.Spec`, `Simplicity2Lean`, and (in `verify` mode) `<Contract>.Policy` with Lake's artifact cache disabled, rejecting symlinks, non-canonical paths, unexpected `.olean.server`/`.olean.private`/`.ir` files, module-system flags, and untrusted duplicate declarations.
-- **Declaration & contract checks.** Restricts axioms to `Init`'s `propext`, `Classical.choice`, and `Quot.sound`, and forbids `unsafe`, `opaque`, and `partial` defs outside `Init` except safe-parent `_unsafe_rec` helpers. In `verify` mode, checks that `<Thm>` is monomorphic, binds `ElementsCertified` to the canonical CMR definition matching `<cmr-hex>`, and uses a `<Contract>.Policy` importing only trusted modules.
+- **Declaration & contract checks.** Restricts axioms to `Init`'s `propext`, `Classical.choice`, and `Quot.sound` globally, forbids `Classical.choice` in verified certificate and soundness closures, forbids foreign trusted-prefix declarations in untrusted modules, and forbids `unsafe`, `opaque`, and `partial` defs outside `Init` except safe-parent `_unsafe_rec` helpers. In `verify` mode, checks that `<Thm>` is monomorphic, binds `ElementsCertified` to the canonical CMR definition matching `<cmr-hex>`, uses a `<Contract>.Policy` importing only trusted modules, and emits a structured receipt with premises, guarantee, reachable axioms, and replay command.
 - **Canonical replay.** Rebuilds untrusted ASTs and primitives from scratch, replays every non-partial untrusted declaration through the C++ Lean kernel with exact `Expr.equal` comparison (validating permitted `_unsafe_rec` helpers separately), and replays every non-`Init` module in `leanchecker`.
 
 ## License

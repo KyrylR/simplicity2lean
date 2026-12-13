@@ -312,9 +312,13 @@ fn validate_module(module: &str) -> Result<String> {
     });
     match (ok, module.split('.').next()) {
         (false, _) => Err(format!("invalid Lean module name: {module}").into()),
-        (_, Some("Init" | "Std" | "Lean" | "Lake" | "SimplicityCore" | "Simplicity2Lean")) => {
-            Err(format!("reserved Lean module prefix: {module}").into())
-        }
+        (
+            _,
+            Some(
+                "Init" | "Std" | "Lean" | "Lake" | "Simplicity" | "SimplicityCore"
+                | "Simplicity2Lean",
+            ),
+        ) => Err(format!("reserved Lean module prefix: {module}").into()),
         _ if module.contains('.') => Ok(module.to_owned()),
         _ => Ok(format!("«{module}»")),
     }

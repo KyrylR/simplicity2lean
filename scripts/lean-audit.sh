@@ -141,6 +141,8 @@ local macro "ensure " c:term ", " msg:term : doElem => `(doElem| unless $c do fa
 
 private def trustedPrefix (m : Name) : Bool :=
   [`Init, `SimplicityCore, `Simplicity2Lean].any (·.isPrefixOf m)
+private def reservedConstPrefix (c : Name) : Bool :=
+  [`Init, `Std, `Lean, `Lake, `Simplicity, `SimplicityCore, `Simplicity2Lean].any (·.isPrefixOf c)
 private def isPrintableAscii (c : Char) : Bool := 32 ≤ c.val && c.val ≤ 126
 -- Single-line printable ASCII only so embedded newlines cannot forge verdict lines on stderr.
 private def sanitizeErr (s : String) : String :=
@@ -416,9 +418,23 @@ private def checkContract (env : Environment) (decls : DeclTable) (kenv : Kernel
     let some info := kenv.find? c | fail s!"missing replayed declaration {c}"
     if (← ownerOf decls c) != policy then return (owned, #[])
     return (owned.push c, constDeps info)
+  let certAxioms ← walkDecls #[thm, `Simplicity2Lean.elements_certified_sound] #[] fun axs c => do
+    let some info := kenv.find? c | fail s!"missing replayed declaration {c}"
+    let axs' := match info with | .axiomInfo _ => axs.push c | _ => axs
+    return (axs', constDeps info)
+  ensure !certAxioms.contains ``Classical.choice,
+    s!"{thm}: forbidden Classical.choice in certificate closure"
+  let axNames := (certAxioms.qsort (·.toString < ·.toString)).toList.map toString
+  let axText := if axNames.isEmpty then "none" else String.intercalate ", " axNames
   let names := (pdecls.qsort (·.toString < ·.toString)).toList.map toString
-  return #[s!"verified: {thm} : ElementsCertified {h} _ {p}",
-           s!"policy declarations ({policy}): {String.intercalate ", " names}"]
+  return #[
+    s!"verified: {thm} : ElementsCertified {h} k {p}",
+    s!"cmr: {cmr.toLower}",
+    "premises: ElementsEnv.WF, env.scriptCmr = cmr, Merkle.cmr t = cmr, eval t () = some ()",
+    s!"guarantee: {p} env (evalTrace ...) or Collision k t",
+    s!"axioms: {axText}",
+    s!"policy declarations ({policy}): {String.intercalate ", " names}"
+  ]
 
 private def loadEnv (mods : Array Name) : IO (Environment × Environment × NameHashSet) := do
   let imp (ms : Array Name) := importModules (ms.map ({ module := · })) {}
@@ -521,6 +537,8 @@ private def runMain (args : List String) : RebuildM Unit := do
         let rci ← rebuildConstantInfo ci
         ensure rc == rci.name && rc.hash == c.hash && rc == c,
           s!"{m}: rebuilt constant name mismatch ({rc} vs {rci.name})"
+        ensure !reservedConstPrefix rc,
+          s!"{m}: untrusted module may not declare {rc}"
         ensure !decls.contains rc,
           s!"{m}: duplicate constant declaration involving untrusted module {rc}"
         decls := decls.insert rc (m, rci)
@@ -551,7 +569,7 @@ LEAN
 
 # Parse the entire audit flow before invoking build-time code so later edits cannot alter the running function.
 main() {
-    local script_path verify=0 no_build=0 thm= cmr= target= policy_target= policy_rel= mods=
+    local script_path verify=0 no_build=0 lean_dir= thm= cmr= target= policy_target= policy_rel= mods=
     script_path="$(cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
     local replay=(SimplicityCore.Spec Simplicity2Lean)
 
@@ -559,7 +577,7 @@ main() {
     case ${1-} in --no-build) no_build=1; shift ;; esac
     case "$verify/$#" in
         1/3)
-            thm=$2 cmr=$3
+            lean_dir=$1 thm=$2 cmr=$3
             local ident='[a-zA-Z_][a-zA-Z0-9_]*' contract=${thm%.*}
             [[ $thm =~ ^$ident(\.$ident)+$ && .$thm. != *._.* ]] || die "invalid theorem name: $thm"
             [[ $cmr =~ ^[0-9a-fA-F]{64}$ ]] || die "expected exactly 64 hexadecimal CMR digits"
@@ -567,7 +585,7 @@ main() {
             target=${contract%.Spec}.Spec
             policy_target=${target%.Spec}.Policy
             case ${target%%.*} in
-                Init|Std|Lean|Lake|SimplicityCore|Simplicity2Lean)
+                Init|Std|Lean|Lake|Simplicity|SimplicityCore|Simplicity2Lean)
                     die "contract module may not use a trusted prefix: $target" ;;
             esac
             policy_rel=${policy_target//.//} mods=$target
@@ -645,6 +663,13 @@ main() {
     done <<< "$out"
     audit_lake env leanchecker "${replay[@]}"
     [[ ${#summary[@]} -gt 0 ]] || die "audit produced no verdict"
+    if [[ $verify == 1 ]]; then
+        local no_build_flag= quoted_dir= cmr_lc=
+        [[ $no_build == 0 ]] || no_build_flag=" --no-build"
+        printf -v quoted_dir '%q' "$lean_dir"
+        cmr_lc=$(printf '%s' "$cmr" | tr 'A-F' 'a-f')
+        summary+=("replay: ./scripts/lean-audit.sh verify${no_build_flag} ${quoted_dir} ${thm} ${cmr_lc}")
+    fi
     printf '%s\n' "${summary[@]}" >&2
 }
 
