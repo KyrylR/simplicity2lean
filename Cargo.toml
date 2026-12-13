@@ -15,4 +15,4 @@ include = ["/src/**", "/README.md", "/LICENSE", "/LICENSES/*.txt"]
 unsafe_code = "forbid"
 
 [dependencies]
-rust4simplicity = { version = "0.10.0", default-features = false, features = ["elements", "base64"] }
+rust4simplicity = { version = "0.10.2", default-features = false, features = ["elements", "base64"] }

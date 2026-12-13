@@ -9,8 +9,8 @@ export LAKE_ARTIFACT_CACHE=false
 unset LAKE_CACHE_DIR
 
 # Pinned SHA-256 over all simplicity-spec Lean sources in sorted path order plus the three spec manifests.
-SPEC_REV="c4b055fff75c9042ac90f344a38965d16e0813b0"
-SPEC_TREE_SHA256="d2a0bbf900778c8e6cf99f1a5a429d6f7ed757b6effc654725ff2240d40af5be"
+SPEC_REV="ddcfc7a8c163d0e18028cbc8c58de6e86f52891c"
+SPEC_TREE_SHA256="bbf4692dd031642897907c222a45dd7319d4042260d499a129b7f159a439bd01"
 DIGEST=(sha256sum)
 command -v sha256sum >/dev/null || DIGEST=(shasum -a 256)
 
@@ -354,7 +354,7 @@ private def checkInfo (kenv : Kernel.Environment) (decls : DeclTable)
     (m c : Name) (info : ConstantInfo) : IO (Array Name) := do
   match (`Init).isPrefixOf m, info with
   | true, .axiomInfo _ =>
-    ensure [``propext, ``Classical.choice, ``Quot.sound].contains c, s!"{m}: forbidden axiom {c}"
+    ensure [``propext, ``Quot.sound].contains c, s!"{m}: forbidden axiom {c}"
   | true, _ => pure ()
   | false, .axiomInfo _ => fail s!"{m}: forbidden axiom {c}"
   | false, info =>
@@ -422,8 +422,6 @@ private def checkContract (env : Environment) (decls : DeclTable) (kenv : Kernel
     let some info := kenv.find? c | fail s!"missing replayed declaration {c}"
     let axs' := match info with | .axiomInfo _ => axs.push c | _ => axs
     return (axs', constDeps info)
-  ensure !certAxioms.contains ``Classical.choice,
-    s!"{thm}: forbidden Classical.choice in certificate closure"
   let axNames := (certAxioms.qsort (·.toString < ·.toString)).toList.map toString
   let axText := if axNames.isEmpty then "none" else String.intercalate ", " axNames
   let names := (pdecls.qsort (·.toString < ·.toString)).toList.map toString

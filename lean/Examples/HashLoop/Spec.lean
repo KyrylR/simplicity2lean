@@ -106,13 +106,7 @@ private theorem ev_forWhile : ∀ {d : Nat} {C : Ty} {f : (Ty.prod C (.word d)).
 
 private theorem ev_body : EvalLayer byte bodyT := by
   intro env ⟨(), w⟩ s s' tr hs hadd
-  have hs' : s'.Valid := by
-    change (if s.bytes + 1 < 2 ^ 61 then some (s.push _) else none) = _ at hadd
-    split at hadd; · next hlt =>
-      cases Option.some.inj hadd; have := hs.1; unfold Ctx8State.push; split
-      · exact ⟨by simp only [List.length_nil]; omega, hlt⟩
-      · exact ⟨by simp only [List.length_append, List.length_singleton]; omega, hlt⟩
-    · cases hadd
+  have hs' := ctx8Add_valid hs hadd
   have hadd' : ev env (.jet (.core (.sha256Ctx8Add .b1))) (ctx8Encode s, w) = some (ctx8Encode s') :=
     (congrArg (fun o => (o.bind fun t => ctx8Add t (Ctx8.wordBytes 0 w)).map ctx8Encode)
       (ctx8Decode_encode s hs)).trans (congrArg (Option.map ctx8Encode) hadd)

@@ -323,9 +323,9 @@ dependencies = [
 
 [[package]]
 name = "rust4simplicity"
-version = "0.10.0"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43b44d3391896e33aa624ebdc77824d74d12d28797e52e186427fd2130b32eb5"
+checksum = "277969bdc27aac9b44458a6404055b7fbfe1211e679f469d897a33d06318e6b7"
 dependencies = [
  "bitcoin",
  "bitcoin_hashes 1.2.0",
@@ -424,9 +424,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "simplicity-core"
-version = "0.1.0"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b042ad815cc5380c9523158cf883c77f9ea84628c042b55a3949bb1305e907aa"
+checksum = "8191d320c17e166b63bb6419081232a8b2899913c621bf48ec0c97ea5972155e"
 
 [[package]]
 name = "simplicity2lean"
