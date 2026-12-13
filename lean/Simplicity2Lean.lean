@@ -1,2 +1,2 @@
-import Simplicity2Lean.Elements
+import Simplicity2Lean.Foundation
 import Simplicity2Lean.WordCmr

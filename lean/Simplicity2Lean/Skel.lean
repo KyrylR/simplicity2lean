@@ -46,6 +46,26 @@ def wp (js : JetSem J Env) (env : Env) :
 
 variable {A B : Ty} {k : Skel J} {t : Term J A B} {js : JetSem J Env} {env : Env}
 
+/-- Once the postcondition holds for every output and trace, the remaining
+deterministic fragment needs no further execution analysis. -/
+theorem wp_of_forall {Q : UVal → List (JetCall J) → Prop}
+    {x : UVal} {tr : List (JetCall J)}
+    (hd : k.isDet = true) (h : ∀ y t, Q y t) : wp js env k Q x tr := by
+  induction k generalizing Q x tr with
+  | iden | unit | word => exact h _ _
+  | jet => exact fun _ _ _ _ => h _ _
+  | fail => trivial
+  | witness | hidden => cases hd
+  | injl _ ih | injr _ ih => exact ih hd fun _ _ => h _ _
+  | take _ ih | drop _ ih => cases x <;> first | exact ih hd h | trivial
+  | comp _ _ l r | pair _ _ l r =>
+    obtain ⟨hl, hr⟩ := Bool.and_eq_true_iff.mp hd
+    exact l hl fun _ _ => r hr fun _ _ => h _ _
+  | case _ _ l r =>
+    obtain ⟨hl, hr⟩ := Bool.and_eq_true_iff.mp hd
+    unfold wp
+    split <;> first | exact l hl h | exact r hr h | trivial
+
 theorem evalTrace_subset {x : A.Sem} {tr : List (JetCall J)} :
     tr ⊆ evalTrace js env t x tr := by
   induction t generalizing tr with
