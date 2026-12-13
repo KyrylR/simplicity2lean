@@ -21,38 +21,35 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.88.0"
           components: rustfmt, clippy
 
-      - name: Install pinned elan & Lean toolchain
+      - name: Install pinned tools
         run: |
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          curl -sSfL -o "$tmp/elan.tar.gz" \
-            https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
-          printf '%s  %s\n' \
-            797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4 \
-            "$tmp/elan.tar.gz" | sha256sum -c -
-          tar -xzf "$tmp/elan.tar.gz" -C "$tmp"
+          fetch() {
+            local file="$tmp/$1" url=$2 sha=$3
+            shift 3
+            curl -sSfL -o "$file" "$url"
+            printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
+            tar -xzf "$file" -C "$tmp" "$@"
+          }
+
+          fetch elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz \
+            797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
           "$tmp/elan-init" -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(cat lean/lean-toolchain)"
 
-      - name: Install pinned just
-        run: |
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          curl -sSfL -o "$tmp/just.tar.gz" \
-            https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz
-          printf '%s  %s\n' \
-            409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e \
-            "$tmp/just.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf "$tmp/just.tar.gz" -C "$tmp" just
-          install -m 0755 "$tmp/just" "$HOME/.local/bin/just"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fetch just.tar.gz \
+            https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz \
+            409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e just
+          install -Dm 0755 "$tmp/just" "$HOME/.local/bin/just"
+
+          printf '%s\n' "$HOME/.elan/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Run checks
         run: just check

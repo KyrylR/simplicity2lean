@@ -1,35 +1,22 @@
+import Examples.Common
 import Examples.LastWill.Live
 import Examples.LastWill.Policy
-import Examples.Schnorr
 
-open Simplicity Simplicity2Lean Examples.Schnorr CoreJet
+open Simplicity Simplicity2Lean Examples.Common CoreJet
 
 namespace Examples.LastWill
 
-private theorem SignedBy.mono {pk : Nat} {env : ElementsEnv} {tr₁ tr₂ : ElementsTrace}
-    (sub : tr₁ ⊆ tr₂) (h : SignedBy pk env tr₁) : SignedBy pk env tr₂ :=
-  let ⟨r, s, hm, hv⟩ := h; ⟨r, s, sub hm, hv⟩
-
 variable (env : ElementsEnv) {Q : UVal → ElementsTrace → Prop}
 
-private theorem wp_checksig (pk : BitVec 256) (sig : UVal) (tr : ElementsTrace)
-    (next : ∀ tr', tr ⊆ tr' → SignedBy pk.toNat env tr' → Q .unit tr') :
-    wp ElementsJet.jetSem env n86 Q (.pair (toU_word 8 pk) sig) tr := by
-  intro _ _ _ he
-  cases Option.some.inj he
-  exact wp_verify env pk sig _ fun tr' sub h =>
-    next tr' (fun _ hc => sub (List.mem_cons_of_mem _ hc)) h
-
+/-- `s3` implements `enforce_relative_distance`: version ≥ 2 and a block-based
+BIP-68 relative locktime of at least 25920 blocks. -/
 private theorem wp_distance (tr : ElementsTrace)
-    (next : ∀ tr', 2 ≤ env.cache.tx.header.version.toNat →
-      (∃ cur, Elements.current env = some cur ∧ cur.base.sequence.toNat < 2 ^ 31 ∧
-        cur.base.sequence.getLsbD 22 = false ∧ 25920 ≤ (cur.base.sequence.setWidth 16).toNat) →
-      Q .unit tr') :
-    wp ElementsJet.jetSem env n57 Q (toU_word 4 25920) tr := by
+    (next : ∀ tr', RelativeBlockLock 25920 env → Q .unit tr') :
+    wp ElementsJet.jetSem env s3 Q (toU_word 4 25920) tr := by
   intro _ _ _ hv
   cases Option.some.inj hv
-  rw [← toU_word_eq]
-  refine wp_le env .w32 2 env.cache.tx.header.version _ fun _ _ version => ?_
+  rw [toU_ofU32]
+  refine wp_le env .w32 2 env.cache.tx.header.version _ fun _ version => ?_
   intro _ _ _ hc
   obtain ⟨cur, hcur, rfl⟩ := Option.map_eq_some_iff.mp hc
   refine jet_wp_elim fun _ he => ?_
@@ -42,56 +29,60 @@ private theorem wp_distance (tr : ElementsTrace)
   · cases Option.some.inj he; trivial
   rename_i blocks
   cases Option.some.inj he
-  exact wp_le env .w16 25920 (cur.base.sequence.setWidth 16) _ fun tr' _ h =>
-    next tr' version ⟨cur, hcur, Nat.lt_of_not_ge enabled, Bool.eq_false_iff.mpr blocks, h⟩
+  change wp ElementsJet.jetSem env (.comp (.jet (.core (.scalar (.le .w16)))) (.jet (.core .verify))) _
+    (.pair (toU_word 4 25920) (toU (BitWidth.w16.write (cur.base.sequence.setWidth 16)))) _
+  rw [toU_write]
+  exact wp_le env .w16 25920 (cur.base.sequence.setWidth 16) _ fun tr' h =>
+    next tr' ⟨version, cur, hcur, Nat.lt_of_not_ge enabled, Bool.eq_false_iff.mpr blocks, h⟩
 
+/-- `s14` implements `recursive_covenant`: exactly two outputs, where output 0
+keeps the spent script hash and output 1 is a fee output. -/
 private theorem wp_refresh (wf : env.WF) {tr : ElementsTrace} (signed : SignedBy hotPk env tr) :
-    wp ElementsJet.jetSem env n160 (fun _ => Policy env) .unit tr := by
+    wp ElementsJet.jetSem env s14 (fun _ => Policy env) .unit tr := by
+  refine wp_frame SignedBy.mono signed ?_
   intro _ _ _ hn
   cases Option.some.inj hn
-  refine wp_eq env .w32 (BitVec.ofNat 32 env.cache.tx.outputs.length) 2 _ fun _ sub₁ count => ?_
+  rw [toU_ofU32]
+  refine wp_eq env .w32 (BitVec.ofNat 32 env.cache.tx.outputs.length) 2 _ fun _ count => ?_
   have len : env.cache.tx.outputs.length = 2 := by
     have := congrArg BitVec.toNat count
     rwa [BitVec.toNat_ofNat, Nat.mod_eq_of_lt wf.counts.2] at this
-  intro _ _ _ hc
-  obtain ⟨cur, hcur, rfl⟩ := Option.map_eq_some_iff.mp hc
-  have h₀ := List.getElem?_eq_getElem (l := env.cache.tx.outputs) (i := 0) (by omega)
-  have h₁ := List.getElem?_eq_getElem (l := env.cache.tx.outputs) (i := 1) (by omega)
-  refine jet_wp_elim (a := ofU32 0) fun _ h => ?_
-  change some (Tx.optional (fun o : Elements.Output => ofHash256 o.script)
-    env.cache.tx.outputs[0]?) = some _ at h
-  rw [h₀] at h
-  cases Option.some.inj h
-  refine wp_eq256 env cur.base.spentScriptHash env.cache.tx.outputs[0].script _ fun _ sub₂ scripts => ?_
-  refine jet_wp_elim (a := ofU32 1) fun _ h => ?_
-  change some (Tx.optional (fun o : Elements.Output => ofBit (Elements.isFee o))
-    env.cache.tx.outputs[1]?) = some _ at h
-  rw [h₁] at h
-  cases Option.some.inj h
-  exact wp_verify_bit env (Elements.isFee env.cache.tx.outputs[1]) _ (Q := fun _ => Policy env)
-    fun _ sub₃ fee =>
-      .inr (.inr ⟨signed.mono fun _ hc => sub₃ (List.mem_cons_of_mem _ (sub₂ (List.mem_cons_of_mem _
-        (List.mem_cons_of_mem _ (sub₁ (List.mem_cons_of_mem _ hc)))))),
-        len, cur, _, _, hcur, h₀, h₁, scripts.symm, fee⟩)
+  rcases ho : env.cache.tx.outputs with _ | ⟨out0, _ | ⟨out1, _ | _⟩⟩
+  · simp [ho] at len
+  · simp [ho] at len
+  · intro _ _ _ hc
+    obtain ⟨cur, hcur, rfl⟩ := Option.map_eq_some_iff.mp hc
+    refine jet_wp_elim (a := ofU32 0) fun _ h => ?_
+    change some (Tx.optional (fun o : Elements.Output => ofHash256 o.script)
+      env.cache.tx.outputs[0]?) = some _ at h
+    rw [ho] at h
+    cases Option.some.inj h
+    refine wp_eq256 env cur.base.spentScriptHash out0.script _ fun _ scripts => ?_
+    refine jet_wp_elim (a := ofU32 1) fun _ h => ?_
+    change some (Tx.optional (fun o : Elements.Output => ofBit (Elements.isFee o))
+      env.cache.tx.outputs[1]?) = some _ at h
+    rw [ho] at h
+    cases Option.some.inj h
+    exact wp_verify_bit env (Elements.isFee out1) _
+      (Q := fun _ tr' => SignedBy hotPk env tr' → Policy env tr')
+      fun _ fee signed' => .inr (.inr ⟨signed', cur, out0, out1, hcur, ho, scripts.symm, fee⟩)
+  · simp [ho] at len
 
 theorem certified : ElementsCertified cmr skel Policy := by
   apply elements_certified_of_wp skel_cmr
   intro env wf _ action
   cases action with
   | inl sig =>
-    exact wp_distance env _ fun _ v d => wp_checksig env _ sig _ fun _ _ h => .inl ⟨v, d, h⟩
+    exact wp_distance env _ fun _ lock => wp_checksig env _ sig _ fun _ signed => .inl ⟨lock, signed⟩
   | inr other =>
     cases other with
-    | inl sig => exact wp_checksig env _ sig _ fun _ _ h => .inr (.inl h)
-    | inr sig => exact wp_checksig env _ sig _ fun _ _ h => wp_refresh env wf h
+    | inl sig => exact wp_checksig env _ sig _ fun _ signed => .inr (.inl signed)
+    | inr sig => exact wp_checksig env _ sig _ fun _ signed => wp_refresh env wf signed
     | _ => trivial
   | _ => trivial
 
-theorem sound (env : ElementsEnv) (t : Term ElementsJet .unit .unit)
-    (wf : env.WF) (hs : env.scriptCmr = cmr) (h : Merkle.cmr ElementsJet.jetRoot t = cmr)
-    (he : Simplicity.eval ElementsJet.jetSem env t () = some ()) :
-    Policy env (evalTrace ElementsJet.jetSem env t () []) ∨ Collision ElementsJet.jetRoot skel t :=
-  elements_certified_sound certified env t wf hs h he
+theorem sound : ElementsSound cmr skel Policy :=
+  elements_certified_sound certified
 
 /-- One L-BTC under the covenant script `OP_TRUE`. The refresh keeps the
 script in output 0 but moves the entire value into the explicit fee output. -/

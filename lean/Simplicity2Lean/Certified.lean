@@ -91,56 +91,84 @@ def HeadCollision (jr : Merkle.JetRoot J) (h₁ h₂ : CmrHead J) : Prop :=
   h₁ ≠ h₂ ∧ h₁.hash jr = h₂.hash jr ∧
     ¬ (h₁.isJetOrConstLeaf = true ∧ h₂.isJetOrConstLeaf = true)
 
-variable {jr : Merkle.JetRoot J} {A B : Ty} {k : Skel J} {t : Term J A B}
-
-private theorem leaf_inj (hi : JetInjective jr) {a b : CmrHead J} (e : a.hash jr = b.hash jr)
-    (ha : a.isJetOrConstLeaf = true) (hb : b.isJetOrConstLeaf = true) : a = b := by
-  cases a <;> try contradiction
-  all_goals cases b <;> try contradiction
-  all_goals simp only [CmrHead.hash] at e
-  case jet.unit => exact absurd e (hi.disjoint _).1
-  case jet.iden => exact absurd e (hi.disjoint _).2.1
-  case jet.witness => exact absurd e (hi.disjoint _).2.2
-  case unit.jet => exact absurd e.symm (hi.disjoint _).1
-  case iden.jet => exact absurd e.symm (hi.disjoint _).2.1
-  case witness.jet => exact absurd e.symm (hi.disjoint _).2.2
-  case jet.jet => exact congrArg (fun p : Σ A B, J A B => CmrHead.jet p.2.2) (hi.inj _ _ e)
-  all_goals first | rfl | exact absurd e (by decide +kernel)
-
 /-- A path to unequal heads with the same hash. At a binary node the
 sibling commitment must also match, even if the sibling was pruned. -/
 inductive Collision (jr : Merkle.JetRoot J) : Skel J → {A B : Ty} → Term J A B → Prop where
-  | here {A B : Ty} {k : Skel J} {t : Term J A B} {h : CmrHead J} :
+  | here {A B k} {t : Term J A B} {h} :
       k.head jr = some h → HeadCollision jr h (head jr t) → Collision jr k t
-  | compL {A B C : Ty} {l r : Skel J} {s : Term J A B} {t : Term J B C} :
+  | compL {A B C l r} {s : Term J A B} {t : Term J B C} :
       Collision jr l s → r.cmr jr = Merkle.cmr jr t → Collision jr (.comp l r) (.comp s t)
-  | compR {A B C : Ty} {l r : Skel J} {s : Term J A B} {t : Term J B C} :
+  | compR {A B C l r} {s : Term J A B} {t : Term J B C} :
       l.cmr jr = Merkle.cmr jr s → Collision jr r t → Collision jr (.comp l r) (.comp s t)
-  | injl {A B C : Ty} {k : Skel J} {t : Term J A B} :
+  | injl {A B C k} {t : Term J A B} :
       Collision jr k t → Collision jr (.injl k) (.injl (C := C) t)
-  | injr {A B C : Ty} {k : Skel J} {t : Term J A C} :
+  | injr {A B C k} {t : Term J A C} :
       Collision jr k t → Collision jr (.injr k) (.injr (B := B) t)
-  | caseL {A B C D : Ty} {l r : Skel J} {s : Term J (.prod A C) D} {t : Term J (.prod B C) D} :
+  | caseL {A B C D l r} {s : Term J (.prod A C) D} {t : Term J (.prod B C) D} :
       Collision jr l s → r.cmr jr = Merkle.cmr jr t → Collision jr (.case l r) (.case s t)
-  | caseR {A B C D : Ty} {l r : Skel J} {s : Term J (.prod A C) D} {t : Term J (.prod B C) D} :
+  | caseR {A B C D l r} {s : Term J (.prod A C) D} {t : Term J (.prod B C) D} :
       l.cmr jr = Merkle.cmr jr s → Collision jr r t → Collision jr (.case l r) (.case s t)
-  | pairL {A B C : Ty} {l r : Skel J} {s : Term J A B} {t : Term J A C} :
+  | pairL {A B C l r} {s : Term J A B} {t : Term J A C} :
       Collision jr l s → r.cmr jr = Merkle.cmr jr t → Collision jr (.pair l r) (.pair s t)
-  | pairR {A B C : Ty} {l r : Skel J} {s : Term J A B} {t : Term J A C} :
+  | pairR {A B C l r} {s : Term J A B} {t : Term J A C} :
       l.cmr jr = Merkle.cmr jr s → Collision jr r t → Collision jr (.pair l r) (.pair s t)
-  | take {A B C : Ty} {k : Skel J} {t : Term J A C} :
+  | take {A B C k} {t : Term J A C} :
       Collision jr k t → Collision jr (.take k) (.take (B := B) t)
-  | drop {A B C : Ty} {k : Skel J} {t : Term J B C} :
+  | drop {A B C k} {t : Term J B C} :
       Collision jr k t → Collision jr (.drop k) (.drop (A := A) t)
-  | assertl {A B C D : Ty} {l r : Skel J} {s : Term J (.prod A C) D} {h : Hash256} :
+  | assertl {A B C D l r} {s : Term J (.prod A C) D} {h} :
       Collision jr l s → r.cmr jr = h → Collision jr (.case l r) (.assertl (B := B) s h)
-  | assertr {A B C D : Ty} {l r : Skel J} {t : Term J (.prod B C) D} {h : Hash256} :
+  | assertr {A B C D l r} {t : Term J (.prod B C) D} {h} :
       l.cmr jr = h → Collision jr r t → Collision jr (.case l r) (.assertr (A := A) h t)
+
+variable {jr : Merkle.JetRoot J} {A B : Ty} {k : Skel J} {t : Term J A B}
 
 theorem Collision.headCollision (c : Collision jr k t) : ∃ h₁ h₂, HeadCollision jr h₁ h₂ := by
   induction c with
   | here _ h => exact ⟨_, _, h⟩
   | _ => assumption
+
+private def constHead : Fin 3 → CmrHead J
+  | 0 => .iden
+  | 1 => .unit
+  | 2 => .witness
+
+private def constHash : Fin 3 → Hash256
+  | 0 => Merkle.cmrIden
+  | 1 => Merkle.cmrUnit
+  | 2 => Merkle.cmrWitness
+
+private theorem constHead_hash (i : Fin 3) : (constHead (J := J) i).hash jr = constHash i := by
+  match i with | 0 | 1 | 2 => rfl
+
+private theorem constHash_inj : ∀ i j : Fin 3, constHash i = constHash j → i = j := by
+  decide +kernel
+
+private theorem leaf_cases : {a : CmrHead J} → a.isJetOrConstLeaf = true →
+    (∃ i : Fin 3, a = constHead i) ∨ ∃ (A B : Ty) (j : J A B), a = .jet j
+  | .iden, _ => .inl ⟨0, rfl⟩
+  | .unit, _ => .inl ⟨1, rfl⟩
+  | .witness, _ => .inl ⟨2, rfl⟩
+  | .jet j, _ => .inr ⟨_, _, j, rfl⟩
+
+private theorem jet_ne_const (hi : JetInjective jr) {C D} (j : J C D) (i : Fin 3)
+    (e : jr.cmr j = constHash i) : False :=
+  match i with
+  | 0 => (hi.disjoint j).2.1 e
+  | 1 => (hi.disjoint j).1 e
+  | 2 => (hi.disjoint j).2.2 e
+
+private theorem leaf_inj (hi : JetInjective jr) {a b : CmrHead J} (e : a.hash jr = b.hash jr)
+    (ha : a.isJetOrConstLeaf = true) (hb : b.isJetOrConstLeaf = true) : a = b := by
+  rcases leaf_cases ha with ⟨i₁, rfl⟩ | ⟨_, _, j₁, rfl⟩ <;>
+  rcases leaf_cases hb with ⟨i₂, rfl⟩ | ⟨_, _, j₂, rfl⟩
+  · rw [constHead_hash, constHead_hash] at e
+    exact congrArg constHead (constHash_inj i₁ i₂ e)
+  · rw [constHead_hash] at e
+    exact absurd e.symm (jet_ne_const hi j₂ i₁)
+  · rw [constHead_hash] at e
+    exact absurd e (jet_ne_const hi j₁ i₂)
+  · exact congrArg (fun p : Σ A B, J A B => CmrHead.jet p.2.2) (hi.inj j₁ j₂ e)
 
 private theorem compare_heads (hi : JetInjective jr) (e : k.cmr jr = Merkle.cmr jr t)
     {a : CmrHead J} (hk : k.head jr = some a)
@@ -152,40 +180,74 @@ private theorem compare_heads (hi : JetInjective jr) (e : k.cmr jr = Merkle.cmr 
   have eq := ha.trans (e.trans (cmr_head jr t).symm)
   exact .inr (.here hk ⟨h, eq, fun ⟨l, r⟩ => h (leaf_inj hi eq l r)⟩)
 
+private theorem compare_children {P₁ Q₁ P₂ Q₂ P Q : Prop}
+    (mkA : P₁ → P₂ → P) (mkL : Q₁ → Q) (mkR : Q₂ → Q) :
+    P₁ ∨ Q₁ → P₂ ∨ Q₂ → P ∨ Q
+  | .inl a₁, .inl a₂ => .inl (mkA a₁ a₂)
+  | .inr c₁, _ => .inr (mkL c₁)
+  | .inl _, .inr c₂ => .inr (mkR c₂)
+
 theorem agree_or_collision (hi : JetInjective jr) (e : k.cmr jr = Merkle.cmr jr t) :
     Agree jr k t ∨ Collision jr k t := by
-  induction k generalizing A B
-  case hidden => exact .inl (.hidden e.symm)
-  all_goals
-    apply compare_heads hi e rfl
-    intro h
-    cases t <;> unfold head at h <;> injection h
-  case iden => exact .inl .iden
-  case unit => exact .inl .unit
-  case witness => exact .inl .witness
-  case fail => subst_vars; exact .inl .fail
-  case word => subst_vars; exact .inl .word
-  case jet => subst_vars; exact .inl .jet
-  case injl ih _ _ _ h => exact (ih h).imp Agree.injl Collision.injl
-  case injr ih _ _ _ h => exact (ih h).imp Agree.injr Collision.injr
-  case take ih _ _ _ h => exact (ih h).imp Agree.take Collision.take
-  case drop ih _ _ _ h => exact (ih h).imp Agree.drop Collision.drop
-  case comp l r _ _ _ h₁ h₂ =>
-    rcases l h₁ with a | c
-    · exact (r h₂).imp (.comp a) (.compR h₁)
-    · exact .inr (.compL c h₂)
-  case pair l r _ _ _ _ h₁ h₂ =>
-    rcases l h₁ with a | c
-    · exact (r h₂).imp (.pair a) (.pairR h₁)
-    · exact .inr (.pairL c h₂)
-  case case.case l r _ _ _ _ _ h₁ h₂ =>
-    rcases l h₁ with a | c
-    · exact (r h₂).imp (.case a) (.caseR h₁)
-    · exact .inr (.caseL c h₂)
-  case assertl l _ _ _ _ _ _ h₁ h₂ =>
-    exact (l h₁).imp (fun a => .case_assertl a h₂) (fun c => .assertl c h₂)
-  case assertr _ r _ _ _ _ _ h₁ h₂ =>
-    exact (r h₂).imp (.case_assertr h₁) (.assertr h₁)
+  induction k generalizing A B with
+  | hidden => exact .inl (.hidden e.symm)
+  | iden =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | iden => exact .inl .iden | _ => cases h
+  | unit =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | unit => exact .inl .unit | _ => cases h
+  | witness =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | witness => exact .inl .witness | _ => cases h
+  | fail =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | fail => cases h; exact .inl .fail | _ => cases h
+  | word =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | word => cases h; exact .inl .word | _ => cases h
+  | jet =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | jet => cases h; exact .inl .jet | _ => cases h
+  | injl _ ih =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | injl => exact (ih (CmrHead.injl.inj h)).imp .injl .injl | _ => cases h
+  | injr _ ih =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | injr => exact (ih (CmrHead.injr.inj h)).imp .injr .injr | _ => cases h
+  | take _ ih =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | take => exact (ih (CmrHead.take.inj h)).imp .take .take | _ => cases h
+  | drop _ ih =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with | drop => exact (ih (CmrHead.drop.inj h)).imp .drop .drop | _ => cases h
+  | comp _ _ l r =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with
+    | comp =>
+      obtain ⟨h₁, h₂⟩ := CmrHead.comp.inj h
+      exact compare_children .comp (.compL · h₂) (.compR h₁) (l h₁) (r h₂)
+    | _ => cases h
+  | pair _ _ l r =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with
+    | pair =>
+      obtain ⟨h₁, h₂⟩ := CmrHead.pair.inj h
+      exact compare_children .pair (.pairL · h₂) (.pairR h₁) (l h₁) (r h₂)
+    | _ => cases h
+  | case _ _ l r =>
+    refine compare_heads hi e rfl fun h => ?_
+    cases t with
+    | case =>
+      obtain ⟨h₁, h₂⟩ := CmrHead.case.inj h
+      exact compare_children .case (.caseL · h₂) (.caseR h₁) (l h₁) (r h₂)
+    | assertl =>
+      obtain ⟨h₁, h₂⟩ := CmrHead.case.inj h
+      exact (l h₁).imp (.case_assertl · h₂) (.assertl · h₂)
+    | assertr =>
+      obtain ⟨h₁, h₂⟩ := CmrHead.case.inj h
+      exact (r h₂).imp (.case_assertr h₁) (.assertr h₁)
+    | _ => cases h
 
 def Certified {Env : Type} (js : JetSem J Env) (H : Hash256) (k : Skel J)
     (P : Env → List (JetCall J) → Prop) : Prop :=

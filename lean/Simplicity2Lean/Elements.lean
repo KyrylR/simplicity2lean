@@ -49,11 +49,13 @@ private theorem root_mem (i : Fin ElementsJet.count) : (root i, i.val) ∈ roots
 
 -- The first word modulo 13350 separates these 471 roots. Pack the inverse
 -- into nine-bit slots. Only the checked left inverse below matters for soundness.
-private def offset (h : Hash256) := h.w0.toNat % 13350 * 9
+private def offset (h : Hash256) : Nat := h.w0.toNat % 13350 * 9
+
+private def rootTable : Nat :=
+  roots.zipIdx.foldl (fun acc (r, i) => acc ||| (i <<< offset r)) 0
 
 private def inverse (h : Hash256) : Nat :=
-  let table := roots.zipIdx.foldl (fun acc (r, i) => acc ||| (i <<< offset r)) 0
-  (table >>> offset h) &&& (2^9 - 1)
+  (rootTable >>> offset h) &&& (2 ^ 9 - 1)
 
 private theorem check_roots (i : Fin ElementsJet.count) :
     inverse (root i) = i.val ∧ root i ≠ Merkle.cmrUnit ∧
@@ -63,22 +65,44 @@ private theorem check_roots (i : Fin ElementsJet.count) :
   have good := List.all_eq_true.mp h _ (root_mem i)
   exact of_decide_eq_true good
 
+private def entryJet (i : Fin ElementsJet.count) : Σ A B, ElementsJet A B :=
+  let r := ElementsJet.entry i.val i.isLt
+  ⟨r.src, r.tgt, r.jet⟩
+
 theorem elementsJet_injective : JetInjective ElementsJet.jetRoot where
   inj j₁ j₂ e := by
-    have ids : (⟨j₁.id, j₁.id_lt⟩ : Fin ElementsJet.count) = ⟨j₂.id, j₂.id_lt⟩ := Fin.ext <|
-      (check_roots ⟨j₁.id, j₁.id_lt⟩).1.symm.trans
-        ((congrArg inverse e).trans (check_roots ⟨j₂.id, j₂.id_lt⟩).1)
-    refine (ElementsJet.entry_jet j₁).symm.trans (Eq.trans ?_ (ElementsJet.entry_jet j₂))
-    exact congrArg (fun i : Fin ElementsJet.count =>
-      let r := ElementsJet.entry i.val i.isLt
-      (⟨r.src, r.tgt, r.jet⟩ : Σ A B, ElementsJet A B)) ids
+    have h : j₁.id = j₂.id := calc
+      j₁.id = inverse (root ⟨j₁.id, j₁.id_lt⟩) := (check_roots ⟨j₁.id, j₁.id_lt⟩).1.symm
+      _ = inverse (root ⟨j₂.id, j₂.id_lt⟩) := congrArg inverse e
+      _ = j₂.id := (check_roots ⟨j₂.id, j₂.id_lt⟩).1
+    calc (⟨_, _, j₁⟩ : Σ A B, ElementsJet A B)
+      _ = entryJet ⟨j₁.id, j₁.id_lt⟩ := (ElementsJet.entry_jet j₁).symm
+      _ = entryJet ⟨j₂.id, j₂.id_lt⟩ := congrArg entryJet (Fin.ext h)
+      _ = ⟨_, _, j₂⟩ := ElementsJet.entry_jet j₂
   disjoint j := (check_roots ⟨j.id, j.id_lt⟩).2
 
 abbrev ElementsTrace := List (JetCall ElementsJet)
 
+/-- A valid BIP-340 signature by `pk` over `env.sigAllHash` was verified during execution. -/
+def SignedBy (pk : Nat) (env : ElementsEnv) (tr : ElementsTrace) : Prop :=
+  ∃ r s, ⟨.core (.curve .bip0340Verify),
+    ((SecpJet.write pk, CoreJet.ofHash256 env.sigAllHash), r, s), ()⟩ ∈ tr ∧
+    Secp.bip0340Verify pk env.sigAllHash.toBitVec.toNat (SecpJet.read r) (SecpJet.read s) = true
+
+theorem SignedBy.mono {pk : Nat} {env : ElementsEnv} {tr₁ tr₂ : ElementsTrace}
+    (sub : tr₁ ⊆ tr₂) (h : SignedBy pk env tr₁) : SignedBy pk env tr₂ :=
+  let ⟨r, s, hm, hv⟩ := h; ⟨r, s, sub hm, hv⟩
+
 abbrev ElementsCertified (H : Hash256) (k : Skel ElementsJet)
     (P : ElementsEnv → ElementsTrace → Prop) : Prop :=
   Certified ElementsJet.jetSem H k (fun (env : ElementsEnv) tr => env.WF → env.scriptCmr = H → P env tr)
+
+abbrev ElementsSound (H : Hash256) (k : Skel ElementsJet)
+    (P : ElementsEnv → ElementsTrace → Prop) : Prop :=
+  ∀ (env : ElementsEnv) (t : Term ElementsJet .unit .unit),
+    env.WF → env.scriptCmr = H → Merkle.cmr ElementsJet.jetRoot t = H →
+    eval ElementsJet.jetSem env t () = some () →
+    P env (evalTrace ElementsJet.jetSem env t () []) ∨ Collision ElementsJet.jetRoot k t
 
 abbrev ElementsLive {W : Type} (H : Hash256) (k : Skel ElementsJet)
     (prog : W → Term ElementsJet .unit .unit) : Prop :=

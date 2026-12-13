@@ -1,79 +1,86 @@
+import Examples.Common
 import Examples.P2MS.Live
 import Examples.P2MS.Policy
-import Examples.Schnorr
 
-open Simplicity Simplicity2Lean Examples.Schnorr
+open Simplicity Simplicity2Lean Examples.Common
 
 namespace Examples.P2MS
 
-private theorem SignedBy.mono {pk : Nat} {env : ElementsEnv} {tr₁ tr₂ : ElementsTrace}
-    (sub : tr₁ ⊆ tr₂) (h : SignedBy pk env tr₁) : SignedBy pk env tr₂ :=
-  let ⟨r, s, hm, hv⟩ := h; ⟨r, s, sub hm, hv⟩
+/-- At least `k` distinct keys from `pks` have signed `env` in `tr`. -/
+private def AtLeast (env : ElementsEnv) (tr : ElementsTrace) : Nat → List Nat → Prop
+  | 0, _ => True
+  | _ + 1, [] => False
+  | k + 1, pk :: pks => (SignedBy pk env tr ∧ AtLeast env tr k pks) ∨ AtLeast env tr (k + 1) pks
 
--- Node 88 implements checksig_add. Only a verified signature can raise the counter.
-private theorem wp_add (env : ElementsEnv) (count : BitVec 8) (pk : BitVec 256)
+private theorem AtLeast.mono {env : ElementsEnv} {tr₁ tr₂ : ElementsTrace} {k : Nat} {pks : List Nat}
+    (sub : tr₁ ⊆ tr₂) : AtLeast env tr₁ k pks → AtLeast env tr₂ k pks := by
+  induction pks generalizing k with
+  | nil => cases k <;> exact id
+  | cons pk pks ih =>
+    cases k with
+    | zero => exact id
+    | succ k => exact Or.imp (And.imp (SignedBy.mono sub) ih) ih
+
+private theorem AtLeast.skip {env : ElementsEnv} {tr : ElementsTrace} {k : Nat} {pk : Nat}
+    {pks : List Nat} (h : AtLeast env tr k pks) : AtLeast env tr k (pk :: pks) := by
+  cases k with | zero => trivial | succ _ => exact .inr h
+
+/-- `s7` implements `checksig_add`: an optional signature either leaves the counter
+unchanged or verifies `pk` and increments the counter by 1. -/
+private theorem wp_add (env : ElementsEnv) (c : Nat) (seen : List Nat) (pk : BitVec 256)
     (opt : UVal) (tr : ElementsTrace) {Q : UVal → ElementsTrace → Prop}
-    (skip : Q (toU_word 3 count) tr)
-    (inc : ∀ tr', tr ⊆ tr' → SignedBy pk.toNat env tr' → Q (toU_word 3 (count + 1)) tr') :
-    wp ElementsJet.jetSem env n88 Q
-      (.pair (toU_word 3 count) (.pair (toU_word 8 pk) opt)) tr := by
+    (h : AtLeast env tr c seen)
+    (next : ∀ tr' c', c' ≤ c + 1 → AtLeast env tr' c' (pk.toNat :: seen) →
+      Q (toU_word 3 (BitVec.ofNat 8 c')) tr') :
+    wp ElementsJet.jetSem env s7 Q
+      (.pair (toU_word 3 (BitVec.ofNat 8 c)) (.pair (toU_word 8 pk) opt)) tr := by
   cases opt with
-  | inl => exact skip
+  | inl => exact next tr c (Nat.le_succ c) h.skip
   | inr sig =>
-    intro _ _ _ he
-    cases Option.some.inj he
-    refine wp_verify env pk sig _
-      (Q := fun _ => wp ElementsJet.jetSem env n84 (fun b => wp ElementsJet.jetSem env n82 Q (.pair .unit b))
-        (.pair sig (.pair (toU_word 3 count) (.pair (toU_word 8 pk) (.inr sig)))))
-      fun tr₁ sub₁ signed => ?_
-    intro a b e h
-    rw [← toU_word_eq] at e
-    cases toU_inj e
-    change some (WordJet.sum .w8 false (BitWidth.w8.read (BitWidth.w8.write count)) 1) = some b at h
-    simp only [BitWidth.read, BitWidth.write, Bijection.right_inv] at h
-    cases Option.some.inj h
-    -- The carry assertion can only reject the result.
-    repeat intro
-    change Q (toU ((Ty.wordEquiv 3).invFun (count + 1 + 0#8))) _
-    rw [BitVec.add_zero, toU_word_eq]
-    exact inc _
-      (fun _ hm => List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _
-        (sub₁ (List.mem_cons_of_mem _ hm)))))
-      (SignedBy.mono (fun _ hm =>
-        List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm))) signed)
+    refine wp_frame AtLeast.mono h ?_
+    refine wp_checksig env pk sig _ fun _ signed => ?_
+    refine wp_frame SignedBy.mono signed ?_
+    intro a b e hi
+    cases toU_eq_word e
+    change some (WordJet.sum .w8 false (BitWidth.w8.read (BitWidth.w8.write (BitVec.ofNat 8 c))) 1) = some b at hi
+    simp only [BitWidth.read, BitWidth.write, Bijection.right_inv] at hi
+    cases Option.some.inj hi
+    -- The carry assertion only rules out overflow.
+    intro _ _ _ _ _ _ _ _ signed' h'
+    change Q (toU ((Ty.wordEquiv 3).invFun (BitVec.ofNat 8 c + 1#8 + 0#8))) _
+    rw [BitVec.add_zero, show BitVec.ofNat 8 c + 1#8 = BitVec.ofNat 8 (c + 1) by
+      apply BitVec.eq_of_toNat_eq; simp, toU_word_eq]
+    exact next _ (c + 1) (Nat.le_refl _) (.inl ⟨signed', h'⟩)
   | _ => trivial
-
--- Node 139 checks the final counter with eq_8 followed by verify.
-private theorem wp_threshold (env : ElementsEnv) (count : BitVec 8) (rest : UVal) (tr : ElementsTrace)
-    {P : ElementsTrace → Prop} (ok : ∀ tr', tr ⊆ tr' → count = 2 → P tr') :
-    wp ElementsJet.jetSem env n139 (fun _ => P) (.pair (toU_word 3 count) rest) tr := by
-  rw [← toU_word_eq]
-  exact wp_eq env .w8 count 2 tr ok
 
 theorem certified : ElementsCertified cmr skel Policy := by
   apply elements_certified_of_wp skel_cmr
   intro env _ _ sigs
   cases sigs with
   | pair s₁ tail =>
-    refine wp_add env 0 _ s₁ _ ?_ (fun _ _ h₁ => ?_)
-    all_goals cases tail <;> try trivial
-    all_goals
-      rename_i s₂ s₃
-      refine wp_add env _ _ s₂ _ ?_ (fun _ sub₂ h₂ => ?_) <;>
-        refine wp_add env _ _ s₃ _ ?_ (fun _ sub₃ h₃ => ?_) <;>
-        refine wp_threshold env _ _ _ (P := Policy env) ?_
-    -- Five of the eight presence patterns fail the threshold.
-    all_goals intro _ sub₄ h; try exact absurd h (by decide +kernel)
-    · exact .inr (.inr ⟨h₂.mono (fun _ hc => sub₄ (sub₃ hc)), h₃.mono sub₄⟩)
-    · exact .inr (.inl ⟨h₁.mono (fun _ hc => sub₄ (sub₃ hc)), h₃.mono sub₄⟩)
-    · exact .inl ⟨h₁.mono (fun _ hc => sub₄ (sub₂ hc)), h₂.mono sub₄⟩
+    refine wp_add env 0 [] _ s₁ _ trivial fun _ c₁ hc₁ h₁ => ?_
+    cases tail with
+    | pair s₂ s₃ =>
+      refine wp_add env c₁ _ _ s₂ _ h₁ fun _ c₂ hc₂ h₂ => ?_
+      refine wp_add env c₂ _ _ s₃ _ h₂ fun _ c₃ hc₃ h₃ => ?_
+      change wp ElementsJet.jetSem env (.comp (.jet (.core (.scalar (.eq .w8)))) (.jet (.core .verify)))
+        (fun _ => Policy env) (.pair (toU_word 3 (BitVec.ofNat 8 c₃)) (toU_word 3 2)) _
+      refine wp_frame AtLeast.mono h₃ ?_
+      refine wp_eq env .w8 (BitVec.ofNat 8 c₃) 2 _ fun _ heq h => ?_
+      have hc : c₃ = 2 := by
+        have hnat : (BitVec.ofNat 8 c₃).toNat = (2#8).toNat := congrArg BitVec.toNat heq
+        rwa [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega : c₃ < 2 ^ 8)] at hnat
+      subst hc
+      simp only [AtLeast, or_false, and_true, and_false] at h
+      rcases h with ⟨p3, p2 | p1⟩ | ⟨p2, p1⟩
+      · exact .inr (.inr ⟨p2, p3⟩)
+      · exact .inr (.inl ⟨p1, p3⟩)
+      · exact .inl ⟨p1, p2⟩
+    | _ => trivial
   | _ => trivial
 
-theorem sound (env : ElementsEnv) (t : Term ElementsJet .unit .unit)
-    (wf : env.WF) (hs : env.scriptCmr = cmr) (h : Merkle.cmr ElementsJet.jetRoot t = cmr)
-    (he : eval ElementsJet.jetSem env t () = some ()) :
-    Policy env (evalTrace ElementsJet.jetSem env t () []) ∨ Collision ElementsJet.jetRoot skel t :=
-  elements_certified_sound certified env t wf hs h he
+theorem sound : ElementsSound cmr skel Policy :=
+  elements_certified_sound certified
 
 -- BIP-340 with d = 1 and 2, zero auxiliary randomness and (testEnv cmr).sigAllHash.
 private def witness : Witness :=
