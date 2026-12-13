@@ -4,32 +4,37 @@ open Simplicity Simplicity2Lean CoreJet
 
 namespace Examples.Common
 
-/-- SimplicityHL's `checksig(pk, sig)` skeleton pattern hashes the transaction with `sig_all_hash` and runs `bip_0340_verify` on `(pk, msg, sig)`. -/
-def checksigSkel : Skel ElementsJet :=
-  .comp (.pair (.comp .unit (.jet .sigAllHash)) .iden)
-    (.comp (.pair (.comp (.pair (.pair (.drop (.take .iden)) (.take .iden)) (.drop (.drop .iden)))
-      (.jet (.core (.curve .bip0340Verify)))) .unit) (.drop .iden))
-
 section
 variable {env : ElementsEnv} {tr : ElementsTrace} {Q : UVal → ElementsTrace → Prop}
 
-/-- On success `bip_0340_verify` records a valid BIP-340 signature in the trace. -/
+/-- A successful BIP-340 verification records a valid signature in the trace. -/
 theorem wp_verify {pk : BitVec 256} {sig : UVal}
     (next : ∀ tr', SignedBy pk.toNat env tr' → Q .unit tr') :
     wp ElementsJet.jetSem env (.jet (.core (.curve .bip0340Verify))) Q
       (.pair (.pair (toU_word 8 pk) (toU (ofHash256 env.sigAllHash))) sig) tr := by
   rintro ⟨⟨key, msg⟩, r, s⟩ ⟨⟩ h he
   obtain ⟨hk, hm⟩ := UVal.pair.inj (UVal.pair.inj h).1
-  cases toU_inj (by simpa [SecpJet.write, toU_word] using hk : toU key = toU (SecpJet.write pk.toNat))
+  have key_eq : toU key = toU (SecpJet.write pk.toNat) := by
+    dsimp only [SecpJet.write]
+    rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
+    exact hk
+  cases toU_inj key_eq
   cases toU_inj hm
   change CurveJet.verify (Secp.bip0340Verify _ _ (SecpJet.read r) (SecpJet.read s)) = some () at he
-  simp [CurveJet.verify, SecpJet.read, SecpJet.write, ofHash256, Bijection.right_inv] at he
-  exact next _ ⟨r, s, List.mem_cons_self, he⟩
+  dsimp only [CurveJet.verify, SecpJet.read, SecpJet.write, ofHash256] at he
+  simp only [Bijection.right_inv, BitVec.toNat_ofNat, Nat.mod_eq_of_lt pk.isLt] at he
+  split at he
+  next valid => exact next _ ⟨r, s, List.mem_cons_self, valid⟩
+  · contradiction
 
-theorem wp_checksig {pk : BitVec 256} {sig : UVal}
-    (next : ∀ tr', SignedBy pk.toNat env tr' → Q .unit tr') :
-    wp ElementsJet.jetSem env checksigSkel Q (.pair (toU_word 8 pk) sig) tr :=
-  jet_wp_unit rfl (wp_verify next)
+/-- Both direct verification and SimplicityHL's `checksig` reduce to the same call on any preceding trace. -/
+theorem jet_signed {pk : BitVec 256} {sig : UVal} {P : (Ty.prod geTy geTy).Sem → Ty.unit.Sem → Prop}
+    (next : ∀ a, let call : JetCall ElementsJet := ⟨.core (.curve .bip0340Verify), a, ()⟩
+      (∀ tr, SignedBy pk.toNat env (call :: tr)) → P a ()) :
+    ∀ a b, toU a = .pair (.pair (toU_word 8 pk) (toU (ofHash256 env.sigAllHash))) sig →
+      ElementsJet.jetSem.sem (.core (.curve .bip0340Verify)) env a = some b → P a b :=
+  fun a b h he => next a fun _ =>
+    wp_verify (Q := fun _ => SignedBy pk.toNat env) (fun _ signed => signed) a b h he
 
 theorem wp_verify_bit : ∀ {b : Bool}, (∀ tr', tr ⊆ tr' → b = true → Q .unit tr') →
     wp ElementsJet.jetSem env (.jet (.core .verify)) Q (toU (ofBit b)) tr
@@ -46,22 +51,23 @@ theorem wp_eq (w : BitWidth) {x y : BitVec (2 ^ w.exp)}
     wp ElementsJet.jetSem env (.comp (.jet (.core (.scalar (.eq w)))) (.jet (.core .verify)))
       Q (.pair (toU (w.write x)) (toU (w.write y))) tr :=
   wp_assert (.scalar (.eq w)) (w.write x, w.write y) (x == y) (by
-    simp only [CoreJet.eval, WordJet.eval, Inputs.unpack, BitWidth.read, BitWidth.write,
-      Bijection.right_inv]) fun tr' sub h => next tr' sub (eq_of_beq h)
+    dsimp only [CoreJet.eval, WordJet.eval, Inputs.unpack, BitWidth.read, BitWidth.write]
+    simp only [Bijection.right_inv]) fun tr' sub h => next tr' sub (eq_of_beq h)
 
 theorem wp_le (w : WordWidth) {x y : BitVec (2 ^ w.bit.exp)}
     (next : ∀ tr', x.toNat ≤ y.toNat → Q .unit tr') :
     wp ElementsJet.jetSem env (.comp (.jet (.core (.scalar (.le w)))) (.jet (.core .verify)))
       Q (.pair (toU (w.bit.write x)) (toU (w.bit.write y))) tr :=
   wp_assert (.scalar (.le w)) (w.bit.write x, w.bit.write y) (decide (x.toNat ≤ y.toNat)) (by
-    simp only [CoreJet.eval, WordJet.eval, Inputs.unpack, BitWidth.read, BitWidth.write,
-      Bijection.right_inv]) fun tr' _ h => next tr' (of_decide_eq_true h)
+    dsimp only [CoreJet.eval, WordJet.eval, Inputs.unpack, BitWidth.read, BitWidth.write]
+    simp only [Bijection.right_inv]) fun tr' _ h => next tr' (of_decide_eq_true h)
 
 theorem wp_eq256 {x y : Hash256} (next : ∀ tr', x = y → Q .unit tr') :
     wp ElementsJet.jetSem env (.comp (.jet (.core .eq256)) (.jet (.core .verify)))
       Q (.pair (toU (ofHash256 x)) (toU (ofHash256 y))) tr :=
-  wp_assert .eq256 (ofHash256 x, ofHash256 y) (decide (x = y))
-    (by simp only [CoreJet.eval, toHash256, ofHash256, Bijection.right_inv, Hash256.ofBitVec_toBitVec])
+  wp_assert .eq256 (ofHash256 x, ofHash256 y) (decide (x = y)) (by
+    dsimp only [CoreJet.eval, toHash256, ofHash256]
+    simp only [Bijection.right_inv, Hash256.ofBitVec_toBitVec])
     fun tr' _ h => next tr' (of_decide_eq_true h)
 
 end
@@ -78,28 +84,39 @@ theorem jet_wp_word_unary {env : ElementsEnv} {w : BitWidth} {B : Ty} {op : Word
       ElementsJet.jetSem.sem (.core (.scalar op)) env a = some b → Q a b :=
   jet_wp_val (by
     change CoreJet.eval (.scalar op) (w.write x) = some _
-    simp only [CoreJet.eval, Inputs.unpack, BitWidth.read, BitWidth.write, Bijection.right_inv]) next
+    dsimp only [CoreJet.eval, Inputs.unpack, BitWidth.read, BitWidth.write]
+    simp only [Bijection.right_inv]) next
 
-theorem jet_wp_output {env : ElementsEnv} {B : Ty} {j : ElementsJet (.word 5) (Tx.opt B)}
-    {f : Elements.Output → B.Sem} {i : BitVec 32} {o : Elements.Output}
-    {Q : (Ty.word 5).Sem → (Tx.opt B).Sem → Prop}
-    (hj : ElementsJet.jetSem.sem j env (ofU32 i) = some (Tx.optional f env.cache.tx.outputs[i.toNat]?))
-    (ho : env.cache.tx.outputs[i.toNat]? = some o) (next : Q (ofU32 i) (.inr (f o))) :
-    ∀ a b, toU a = toU_word 5 i → ElementsJet.jetSem.sem j env a = some b → Q a b :=
+theorem jet_lookup {α : Type} {A B : Ty} {g : A.Sem → Option (Tx.opt B).Sem} {a : A.Sem}
+    {f : α → B.Sem} {o : Option α} {x : α} {Q : A.Sem → (Tx.opt B).Sem → Prop}
+    (hj : g a = some (Tx.optional f o)) (ho : o = some x) (next : Q a (.inr (f x))) :
+    ∀ a' b, toU a' = toU a → g a' = some b → Q a' b :=
   jet_wp_val (hj.trans (by rw [ho]; rfl)) next
 
-/-- A prepared one-input Elements run committing to `cmr`, with an optional fee output. -/
-def sampleRun (cmr spent : Hash256) (value change : BitVec 64) (fee : Option (BitVec 64)) :
-    ElementsEnv :=
-  let i := Elements.prepareInput ⟨.zero, 0, 0xffffffff, .zero, none, spent⟩ none
+inductive DemoKey | one | two | three
+
+/-- This signer uses the fixed nonce `k = 1` strictly for public test fixtures. -/
+def testSig (env : ElementsEnv) (key : DemoKey) : (Ty.word 9).Sem :=
+  let (d, pk) := match key with
+    | .one => (1, Secp.G.1)
+    | .two => (2, 0xc6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5)
+    | .three => (3, 0xf9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9)
+  let s := scAdd 1 (scMul (Secp.challenge Secp.G.1 pk env.sigAllHash.toBitVec.toNat) d)
+  (SecpJet.write Secp.G.1, SecpJet.write s)
+
+/-- Prepare a one-input Elements run committing to `cmr` with an optional fee output. -/
+def sampleRun (cmr spent : Hash256) (value change : BitVec 64) (fee : Option (BitVec 64))
+    (sequence : BitVec 32 := 0xffffffff) (lockTime : BitVec 32 := 0) : ElementsEnv :=
+  let i := Elements.prepareInput ⟨.zero, 0, sequence, .zero, none, spent⟩ none
     (.explicit Elements.lbtcAsset) (.explicit value) ⟨.zero, .zero, .absent, .absent, [], []⟩
   let mkOut v s := Elements.prepareOutput (.explicit Elements.lbtcAsset) (.explicit v) .absent s [] []
   let outs := mkOut change [0x51] :: fee.toList.map (mkOut · [])
-  Elements.run (Elements.prepareCache ⟨⟨2, 0, .zero⟩, [i], outs⟩)
+  Elements.run (Elements.prepareCache ⟨⟨2, lockTime, .zero⟩, [i], outs⟩)
     ⟨0xbe, .ofBitVec (BitVec.ofNat 256 Secp.G.1), cmr, []⟩ .zero 0
 
-theorem sampleRun_wf (cmr spent : Hash256) (value change : BitVec 64) (fee : Option (BitVec 64)) :
-    (sampleRun cmr spent value change fee).WF :=
+theorem sampleRun_wf (cmr spent : Hash256) (value change : BitVec 64) (fee : Option (BitVec 64))
+    (sequence : BitVec 32 := 0xffffffff) (lockTime : BitVec 32 := 0) :
+    (sampleRun cmr spent value change fee sequence lockTime).WF :=
   { inputs := fun _ hi => ⟨_, _, _, _, _, List.mem_singleton.mp hi⟩
     outputs := fun _ ho => by
       cases ho with
