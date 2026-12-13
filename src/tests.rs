@@ -17,9 +17,13 @@ fn lake(args: &[&str]) -> Command {
     cmd
 }
 
+// The crates.io tarball omits the Lean project and its example files.
+fn has_lean_project() -> bool {
+    Path::new("lean/lakefile.toml").exists()
+}
+
 fn check_lean(code: &str) -> Result<()> {
-    // The packaged crates.io tarball omits `lean/`; skip Lean checks outside a repo checkout.
-    if !Path::new("lean/lakefile.toml").exists() {
+    if !has_lean_project() {
         return Ok(());
     }
     static BUILT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
@@ -47,6 +51,9 @@ fn check_lean(code: &str) -> Result<()> {
 }
 
 fn check_pair(skel: &str, live: &str) -> Result<()> {
+    for line in skel.lines().chain(live.lines()) {
+        assert!(line.len() <= MAX_COL, "line too wide: {line}");
+    }
     let live = live
         .strip_prefix("import Test.Skel\n")
         .expect("missing Test.Skel import");
@@ -63,11 +70,10 @@ fn build(f: impl for<'a> FnOnce(&Context<'a>) -> N<'a>) -> Arc<CommitNode> {
 fn assert_prog(left: bool, cmr: Cmr) -> Arc<CommitNode> {
     build(|ctx| {
         let u = N::unit(ctx);
-        let b = (if left {
-            N::assertl(&u, cmr)
-        } else {
-            N::assertr(cmr, &u)
-        })
+        let b = match left {
+            true => N::assertl(&u, cmr),
+            false => N::assertr(cmr, &u),
+        }
         .unwrap();
         N::comp(&N::witness(ctx, None), &b).unwrap()
     })
@@ -84,22 +90,24 @@ fn elements_catalog() -> Result<()> {
     let mut accepted = BTreeSet::new();
     for j in Elements::ALL {
         let name = j.to_string();
-        if matches!(
-            j,
+        let expr = jet(&name);
+        match j {
             Elements::BrokenDoNotUseCheckLockDistance
-                | Elements::BrokenDoNotUseCheckLockDuration
-                | Elements::BrokenDoNotUseTxLockDistance
-                | Elements::BrokenDoNotUseTxLockDuration
-        ) {
-            assert!(jet(&name).unwrap_err().to_string().contains(&name));
-            continue;
+            | Elements::BrokenDoNotUseCheckLockDuration
+            | Elements::BrokenDoNotUseTxLockDistance
+            | Elements::BrokenDoNotUseTxLockDuration => {
+                let err = expr.unwrap_err().to_string();
+                assert_eq!(err, format!("deprecated jet {name}"));
+            }
+            _ => {
+                let (expr, root) = (expr?, hash(j.cmr().to_byte_array()));
+                let _ = writeln!(
+                    lean,
+                    "-- {name}\nexample : ElementsJet.cmr ({expr}) = {root} := by decide +kernel"
+                );
+                assert!(accepted.insert(expr), "duplicate jet {name}");
+            }
         }
-        let (expr, root) = (jet(&name)?, hash(j.cmr().to_byte_array()));
-        let _ = writeln!(
-            lean,
-            "-- {name}\nexample : ElementsJet.cmr ({expr}) = {root} := by decide +kernel"
-        );
-        assert!(accepted.insert(expr), "duplicate jet {name}");
     }
     assert_eq!((Elements::ALL.len(), accepted.len()), (471, 467));
     check_lean(&lean)
@@ -116,6 +124,12 @@ fn p2pk_canonical_cmr_and_output() -> Result<()> {
     let out = extract(&root, "Examples.P2PK")?;
     assert_eq!(extract(&root, "Examples.P2PK")?, out);
     let (skel, live, stats) = out;
+    if has_lean_project() {
+        let read_lf =
+            |p| -> io::Result<String> { Ok(fs::read_to_string(p)?.replace("\r\n", "\n")) };
+        assert_eq!(skel, read_lf("lean/Examples/P2PK/Skel.lean")?);
+        assert_eq!(live, read_lf("lean/Examples/P2PK/Live.lean")?);
+    }
     assert_eq!(stats, format!("cmr={CMR} nodes=10 witnesses=1 hidden_edges=0 fail_sites=0 jets=bip_0340_verify,sig_all_hash"));
     let expected_cmr = "def cmr : Simplicity.Hash256 := Simplicity.Hash256.mk\n  \
         (BitVec.ofNat (nat_lit 32) (nat_lit 448545341)) (BitVec.ofNat (nat_lit 32) (nat_lit 1953423615))\n  \
@@ -146,45 +160,53 @@ fn shares_shared_types_only() {
 
 #[test]
 fn invalid_input_and_module() {
-    let (dup, bad_cmr, only_cmr) = (
-        format!("Program:\n{P2PK}\nProgram:\n{P2PK}\n"),
-        format!("Program:\n{P2PK}\nCMR:\n{}", "0".repeat(64)),
-        format!("CMR:\n{CMR}\n"),
-    );
-    let raw = [
-        "",
-        "!!!",
-        "{\"program\":\"AA==\"}",
-        "Program:\n",
-        "Program:\nAA==",
-        "Program:\nProgram:\n",
-    ];
-    for data in raw.into_iter().chain([dup.as_str(), &bad_cmr, &only_cmr]) {
-        assert!(decode(data).is_err(), "{data}");
+    let program = format!("Program:\n{P2PK}\n");
+    let cmr = format!("CMR:\n{CMR}\n");
+    let missing_cmr = format!("{program}CMR:\nTarget:\n");
+    let bad_cmr = format!("{program}CMR:\n{}", "0".repeat(64));
+    let missing = "missing payload after Program:";
+    let undecodable = "cannot decode a 1 ⊢ 1 Elements program";
+    for (data, reason) in [
+        ("", undecodable),
+        ("!!!", "invalid base64"),
+        (r#"{"program":"AA=="}"#, "not JSON"),
+        ("Program:\nAA==", undecodable),
+        ("Program:\n", missing),
+        ("Program:\nProgram:\n", missing),
+        (&format!("Program:\n{cmr}"), missing),
+        (&format!("{program}{program}"), "multiple Program: blocks"),
+        (&missing_cmr, "missing payload after CMR:"),
+        (&format!("{program}{cmr}{cmr}"), "multiple CMR: blocks"),
+        (&bad_cmr, "CMR mismatch"),
+        (&cmr, "CMR: without Program:"),
+    ] {
+        let err = decode(data).unwrap_err().to_string();
+        assert!(
+            err.contains(reason),
+            "expected {reason:?} for {data:?}, got {err:?}"
+        );
     }
-    let err = decode("{\"program\":\"AA==\"}").unwrap_err().to_string();
-    assert!(err.contains("not JSON"));
-    assert!(decode(&format!("Program:\nCMR:\n{CMR}\n"))
-        .unwrap_err()
-        .to_string()
-        .contains("missing payload after Program:"));
-    assert!(decode(&format!("Program:\n{P2PK}\nCMR:\nTarget:\n"))
-        .unwrap_err()
-        .to_string()
-        .contains("missing payload after CMR:"));
 
     let root = decode(P2PK).unwrap();
-    assert!(extract(&root, "8foo")
-        .unwrap_err()
-        .to_string()
-        .contains("invalid Lean module name: 8foo"));
-    assert!(extract(&root, "Init.Foo")
-        .unwrap_err()
-        .to_string()
-        .contains("reserved Lean module prefix: Init.Foo"));
-    let bad = "A. .B A..B A.B-C 8foo X.0 _ Init.Foo Std.Foo Lean.Foo Lake.Foo SimplicityCore.Spec Simplicity2Lean.Foo";
-    for m in ["", "X\nend X"].into_iter().chain(bad.split(' ')) {
-        assert!(extract(&root, m).is_err(), "{m}");
+    let invalid = [
+        "", "X\nend X", "A.", ".B", "A..B", "A.B-C", "8foo", "X.0", "_", "Init.",
+    ];
+    let reserved = [
+        "Init.Foo",
+        "Std.Foo",
+        "Lean.Foo",
+        "Lake.Foo",
+        "SimplicityCore.Spec",
+        "Simplicity2Lean.Foo",
+    ];
+    for (reason, modules) in [
+        ("invalid Lean module name", invalid.as_slice()),
+        ("reserved Lean module prefix", reserved.as_slice()),
+    ] {
+        for module in modules {
+            let err = extract(&root, module).unwrap_err().to_string();
+            assert_eq!(err, format!("{reason}: {module}"));
+        }
     }
 }
 
@@ -269,7 +291,6 @@ fn layout_width_and_inline_word_lemma() -> Result<()> {
     assert!(skel.contains("namespace «Test»\n\nprivate theorem cmr_w0 :"));
     assert!(!skel.contains("def s0") && !skel.contains("\n\n\n"));
     assert!(skel.contains("simp only [skel, Skel.cmr, cmr_w0]; decide +kernel"));
-    assert!(skel.lines().chain(live.lines()).all(|l| l.len() <= MAX_COL));
     check_pair(&skel, &live)?;
 
     let deep = build(|ctx| {
@@ -286,7 +307,6 @@ fn layout_width_and_inline_word_lemma() -> Result<()> {
         build(|ctx| N::comp(&N::const_word(ctx, SWord::u512([0xcd; 64])), &N::unit(ctx)).unwrap());
     for root in [deep, wide_mid, wide_word] {
         let (skel, live, _) = extract(&root, "Test")?;
-        assert!(skel.lines().chain(live.lines()).all(|l| l.len() <= MAX_COL));
         check_pair(&skel, &live)?;
     }
     Ok(())
