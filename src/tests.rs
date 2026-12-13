@@ -1,10 +1,13 @@
-use super::*;
-use simplicity::jet::Jet;
-use simplicity::node::{CoreConstructible, DisconnectConstructible, WitnessConstructible};
-use simplicity::{types::Context, ConstructNode, Word as SWord};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+
+use simplicity::jet::Jet;
+use simplicity::node::{CoreConstructible, DisconnectConstructible, WitnessConstructible};
+use simplicity::types::Context;
+use simplicity::{ConstructNode, Word as SWord};
+
+use super::*;
 
 type N<'a> = Arc<ConstructNode<'a>>;
 
@@ -26,6 +29,7 @@ fn check_lean(code: &str) -> Result<()> {
     if !has_lean_project() {
         return Ok(());
     }
+
     static BUILT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
     let built =
         BUILT.get_or_init(
@@ -42,10 +46,12 @@ fn check_lean(code: &str) -> Result<()> {
     if let Err(msg) = built {
         panic!("{msg}");
     }
+
     let mut child = lake(&["env", "lean", "-DwarningAsError=true", "--stdin"])
         .stdin(Stdio::piped())
         .spawn()?;
     child.stdin.take().unwrap().write_all(code.as_bytes())?;
+
     assert!(child.wait()?.success());
     Ok(())
 }
@@ -54,9 +60,11 @@ fn check_pair(skel: &str, live: &str) -> Result<()> {
     for line in skel.lines().chain(live.lines()) {
         assert!(line.len() <= MAX_COL, "line too wide: {line}");
     }
+
     let live = live
         .strip_prefix("import Test.Skel\n")
         .expect("missing Test.Skel import");
+
     check_lean(&format!("{skel}\n{live}"))
 }
 
@@ -75,6 +83,7 @@ fn assert_prog(left: bool, cmr: Cmr) -> Arc<CommitNode> {
             false => N::assertr(cmr, &u),
         }
         .unwrap();
+
         N::comp(&N::witness(ctx, None), &b).unwrap()
     })
 }
@@ -88,9 +97,11 @@ fn assert_refused(root: &CommitNode, reason: &str) {
 fn elements_catalog() -> Result<()> {
     let mut lean = String::from("import SimplicityCore.Spec.Jets.Elements\nopen Simplicity\n");
     let mut accepted = BTreeSet::new();
+
     for j in Elements::ALL {
         let name = j.to_string();
         let expr = jet(&name);
+
         match j {
             Elements::BrokenDoNotUseCheckLockDistance
             | Elements::BrokenDoNotUseCheckLockDuration
@@ -109,6 +120,7 @@ fn elements_catalog() -> Result<()> {
             }
         }
     }
+
     assert_eq!((Elements::ALL.len(), accepted.len()), (471, 467));
     check_lean(&lean)
 }
@@ -121,16 +133,24 @@ fn p2pk_canonical_cmr_and_output() -> Result<()> {
         (root.cmr().to_string(), block.cmr()),
         (CMR.into(), root.cmr())
     );
+
     let out = extract(&root, "Examples.P2PK")?;
     assert_eq!(extract(&root, "Examples.P2PK")?, out);
     let (skel, live, stats) = out;
+
     if has_lean_project() {
         let read_lf =
             |p| -> io::Result<String> { Ok(fs::read_to_string(p)?.replace("\r\n", "\n")) };
+
         assert_eq!(skel, read_lf("lean/Examples/P2PK/Skel.lean")?);
         assert_eq!(live, read_lf("lean/Examples/P2PK/Live.lean")?);
     }
-    assert_eq!(stats, format!("cmr={CMR} nodes=10 witnesses=1 hidden_edges=0 fail_sites=0 jets=bip_0340_verify,sig_all_hash"));
+
+    assert_eq!(
+        stats,
+        format!("cmr={CMR} nodes=10 witnesses=1 hidden_edges=0 fail_sites=0 jets=bip_0340_verify,sig_all_hash")
+    );
+
     let expected_cmr = "def cmr : Simplicity.Hash256 := Simplicity.Hash256.mk\n  \
         (BitVec.ofNat (nat_lit 32) (nat_lit 448545341)) (BitVec.ofNat (nat_lit 32) (nat_lit 1953423615))\n  \
         (BitVec.ofNat (nat_lit 32) (nat_lit 4122708690)) (BitVec.ofNat (nat_lit 32) (nat_lit 1505674168))\n  \
@@ -140,6 +160,7 @@ fn p2pk_canonical_cmr_and_output() -> Result<()> {
     assert!(
         live.starts_with("import Examples.P2PK.Skel\n") && live.contains("w0 : (.word 9 : Ty).Sem")
     );
+
     Ok(())
 }
 
@@ -149,13 +170,90 @@ fn shares_shared_types_only() {
     for _ in 0..32 {
         t = Final::product(t.clone(), t);
     }
+
     let (mut tys, mut out) = (TyTable::default(), String::new());
     tys.visit(&t);
     tys.emit_abbrevs(&mut out);
+
     assert_eq!(
         (out.trim().lines().count(), tys.doc(&t).flat()),
         (31, ".prod a30 a30")
     );
+}
+
+#[test]
+fn extracts_zero_fail_asserts() -> Result<()> {
+    let fail = Cmr::fail(FailEntropy::ZERO);
+    assert_eq!(
+        fail.to_string(),
+        "744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf361317"
+    );
+
+    for (left, exp) in [
+        (true, ".case .unit (.fail .zero .zero)"),
+        (false, ".case (.fail .zero .zero) .unit"),
+    ] {
+        let (skel, live, stats) = extract(&assert_prog(left, fail), "Test")?;
+
+        assert!(stats.contains("hidden_edges=1 fail_sites=1"));
+        assert!(skel.contains(exp) && live.contains(exp) && live.contains(".comp (B := "));
+        check_pair(&skel, &live)?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn ambiguous_comp_middle_type_inference() -> Result<()> {
+    let cases = [
+        build(|ctx| N::comp(&N::injl(&N::unit(ctx)), &N::unit(ctx)).unwrap()),
+        build(|ctx| N::comp(&N::fail(ctx, FailEntropy::ZERO), &N::unit(ctx)).unwrap()),
+        build(|ctx| {
+            let inner = N::comp(&N::injl(&N::unit(ctx)), &N::iden(ctx)).unwrap();
+            N::comp(&inner, &N::unit(ctx)).unwrap()
+        }),
+    ];
+
+    for root in cases {
+        let (skel, live, _) = extract(&root, "Test")?;
+
+        assert!(live.contains(".comp (B := "), "{live}");
+        check_pair(&skel, &live)?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn layout_width_and_inline_word_lemma() -> Result<()> {
+    let small = build(|ctx| N::comp(&N::const_word(ctx, SWord::u8(0x2a)), &N::unit(ctx)).unwrap());
+    let (skel, live, _) = extract(&small, "Test")?;
+
+    assert!(skel.contains("namespace «Test»\n\nprivate theorem cmr_w0 :"));
+    assert!(!skel.contains("def s0") && !skel.contains("\n\n\n"));
+    assert!(skel.contains("simp only [skel, Skel.cmr, cmr_w0]; decide +kernel"));
+    check_pair(&skel, &live)?;
+
+    let deep = build(|ctx| {
+        let mut t = N::pair(&N::const_word(ctx, SWord::u32(0x1234_5678)), &N::unit(ctx)).unwrap();
+        for _ in 0..6 {
+            let p = N::pair(&t, &N::unit(ctx)).unwrap();
+            t = N::comp(&p, &N::take(&N::iden(ctx))).unwrap();
+        }
+
+        let u = N::injl(&N::pair(&t, &N::const_word(ctx, SWord::u256([0xab; 32]))).unwrap());
+        N::comp(&u, &N::unit(ctx)).unwrap()
+    });
+    let wide_mid = decode("1pIIIIIIIISCAA==")?;
+    let wide_word =
+        build(|ctx| N::comp(&N::const_word(ctx, SWord::u512([0xcd; 64])), &N::unit(ctx)).unwrap());
+
+    for root in [deep, wide_mid, wide_word] {
+        let (skel, live, _) = extract(&root, "Test")?;
+        check_pair(&skel, &live)?;
+    }
+
+    Ok(())
 }
 
 #[test]
@@ -166,6 +264,7 @@ fn invalid_input_and_module() {
     let bad_cmr = format!("{program}CMR:\n{}", "0".repeat(64));
     let missing = "missing payload after Program:";
     let undecodable = "cannot decode a 1 ⊢ 1 Elements program";
+
     for (data, reason) in [
         ("", undecodable),
         ("!!!", "invalid base64"),
@@ -200,6 +299,7 @@ fn invalid_input_and_module() {
         "SimplicityCore.Spec",
         "Simplicity2Lean.Foo",
     ];
+
     for (reason, modules) in [
         ("invalid Lean module name", invalid.as_slice()),
         ("reserved Lean module prefix", reserved.as_slice()),
@@ -216,6 +316,7 @@ fn non_unit_arrow() {
     Context::with_context(|ctx| {
         for node in [N::injl(&N::unit(&ctx)), N::take(&N::unit(&ctx))] {
             let root = node.finalize_types_non_program().unwrap();
+
             assert_refused(&root, "1 ⊢ 1");
             assert!(decode(&STANDARD.encode(root.to_vec_without_witness())).is_err());
         }
@@ -226,6 +327,7 @@ fn non_unit_arrow() {
 fn disconnect() {
     let root =
         build(|ctx| N::comp(&N::disconnect(&N::iden(ctx), &None).unwrap(), &N::unit(ctx)).unwrap());
+
     assert_refused(&root, "disconnect");
 }
 
@@ -235,8 +337,10 @@ fn fail_entropy() {
         &build(|ctx| N::fail(ctx, FailEntropy::from_byte_array([1; 64]))),
         "entropy",
     );
+
     let (skel, live, stats) =
         extract(&build(|ctx| N::fail(ctx, FailEntropy::ZERO)), "Test").unwrap();
+
     assert!(skel.contains(":= .fail .zero .zero") && live.contains(":= .fail .zero .zero"));
     assert!(stats.contains("hidden_edges=0 fail_sites=1"));
 }
@@ -249,71 +353,6 @@ fn rejects_opaque_hidden_cmr() {
 }
 
 #[test]
-fn extracts_zero_fail_asserts() -> Result<()> {
-    let fail = Cmr::fail(FailEntropy::ZERO);
-    assert_eq!(
-        fail.to_string(),
-        "744339c859e7ff6f8d33f9afa73734e1c908684feedc8c4d0a6112d3bf361317"
-    );
-    for (left, exp) in [
-        (true, ".case .unit (.fail .zero .zero)"),
-        (false, ".case (.fail .zero .zero) .unit"),
-    ] {
-        let (skel, live, stats) = extract(&assert_prog(left, fail), "Test")?;
-        assert!(stats.contains("hidden_edges=1 fail_sites=1"));
-        assert!(skel.contains(exp) && live.contains(exp) && live.contains(".comp (B := "));
-        check_pair(&skel, &live)?;
-    }
-    Ok(())
-}
-
-#[test]
-fn ambiguous_comp_middle_type_inference() -> Result<()> {
-    let cases = [
-        build(|ctx| N::comp(&N::injl(&N::unit(ctx)), &N::unit(ctx)).unwrap()),
-        build(|ctx| N::comp(&N::fail(ctx, FailEntropy::ZERO), &N::unit(ctx)).unwrap()),
-        build(|ctx| {
-            let inner = N::comp(&N::injl(&N::unit(ctx)), &N::iden(ctx)).unwrap();
-            N::comp(&inner, &N::unit(ctx)).unwrap()
-        }),
-    ];
-    for root in cases {
-        let (skel, live, _) = extract(&root, "Test")?;
-        assert!(live.contains(".comp (B := "), "{live}");
-        check_pair(&skel, &live)?;
-    }
-    Ok(())
-}
-
-#[test]
-fn layout_width_and_inline_word_lemma() -> Result<()> {
-    let small = build(|ctx| N::comp(&N::const_word(ctx, SWord::u8(0x2a)), &N::unit(ctx)).unwrap());
-    let (skel, live, _) = extract(&small, "Test")?;
-    assert!(skel.contains("namespace «Test»\n\nprivate theorem cmr_w0 :"));
-    assert!(!skel.contains("def s0") && !skel.contains("\n\n\n"));
-    assert!(skel.contains("simp only [skel, Skel.cmr, cmr_w0]; decide +kernel"));
-    check_pair(&skel, &live)?;
-
-    let deep = build(|ctx| {
-        let mut t = N::pair(&N::const_word(ctx, SWord::u32(0x1234_5678)), &N::unit(ctx)).unwrap();
-        for _ in 0..6 {
-            let p = N::pair(&t, &N::unit(ctx)).unwrap();
-            t = N::comp(&p, &N::take(&N::iden(ctx))).unwrap();
-        }
-        let u = N::injl(&N::pair(&t, &N::const_word(ctx, SWord::u256([0xab; 32]))).unwrap());
-        N::comp(&u, &N::unit(ctx)).unwrap()
-    });
-    let wide_mid = decode("1pIIIIIIIISCAA==")?;
-    let wide_word =
-        build(|ctx| N::comp(&N::const_word(ctx, SWord::u512([0xcd; 64])), &N::unit(ctx)).unwrap());
-    for root in [deep, wide_mid, wide_word] {
-        let (skel, live, _) = extract(&root, "Test")?;
-        check_pair(&skel, &live)?;
-    }
-    Ok(())
-}
-
-#[test]
 fn write_outputs_rollback() -> Result<()> {
     let dir = env::temp_dir().join(format!("simplicity2lean-rollback-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -323,23 +362,28 @@ fn write_outputs_rollback() -> Result<()> {
 
     for (s, l) in [("old skel", "old live"), ("v2 skel", "v2 live")] {
         write_outputs(&dir, s, l)?;
+
         assert_eq!(
             (fs::read_to_string(&s_out)?, fs::read_to_string(&l_out)?),
             (s.into(), l.into())
         );
         assert!(clean());
     }
+
     fs::remove_file(&l_out)?;
     fs::create_dir(&l_out)?;
     assert!(write_outputs(&dir, "new skel", "new live").is_err());
     assert_eq!(fs::read_to_string(&s_out)?, "v2 skel");
     assert!(l_out.is_dir() && clean());
+
     fs::remove_file(&s_out)?;
     assert!(write_outputs(&dir, "new skel", "new live").is_err());
     assert!(!s_out.exists() && l_out.is_dir() && clean());
+
     fs::create_dir(&s_out)?;
     assert!(write_outputs(&dir, "new skel", "new live").is_err());
     assert!(s_out.is_dir());
+
     fs::remove_dir_all(&dir)?;
     Ok(())
 }
