@@ -4,7 +4,7 @@ Prove what every successful execution of a Simplicity program must do and exhibi
 
 ## Verify an example
 
-From a trusted checkout of this revision, use Rust 1.88+, Bash, Git, tar, `sha256sum` or `shasum`, Elan and `just`. The author build and original audit use Lean 4.31.0. Proof exchange uses Lean 4.35.0 for its declaration export and replay tools.
+Use a trusted checkout of [v0.2.0](https://github.com/KyrylR/simplicity2lean/tree/v0.2.0) with Rust 1.88+, Bash, Git, tar, `sha256sum` or `shasum`, Elan and `just`. The author build and original audit use Lean 4.31.0. Proof exchange uses Lean 4.35.0 for its declaration export and replay tools.
 
 ```sh
 elan toolchain install "$(cat lean/lean-toolchain)"
@@ -24,7 +24,14 @@ just verify P2PK 1abc423d746ee0fff5bb8ad259bec3b89d319f08a425d6b8092e9c1c5ec7d46
 
 Ask the author to run `just prove P2PK` and send the NDJSON file. In your own checkout, use `just review P2PK /path/to/P2PK.ndjson` with your own policy and program. An optional final pin checks both. Only `prove` and the combined `just verify` run the author build.
 
-For a standalone review, install the CLI from this revision with `cargo install --path . --locked`. The reviewer needs Elan with the portable toolchain and the system tools above. Run the installed executable from a trusted directory with your reviewed policy and the program you want checked.
+For a standalone review, install the CLI from crates.io with Rust 1.88+ and install Lean through Elan. You also need Bash, Git, tar and either `sha256sum` or `shasum`. You can skip the repository checkout and `just`.
+
+```sh
+cargo install simplicity2lean --version 0.2.0 --locked
+elan toolchain install leanprover/lean4:v4.35.0
+```
+
+Run the installed executable from a trusted directory with the proof, your reviewed policy and the program you want checked.
 
 ```sh
 simplicity2lean verify Examples.P2PK --proof P2PK.ndjson \
