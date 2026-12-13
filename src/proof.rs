@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{read_program, validate_module, Result};
+use super::{project, read_program, validate_module, Result};
 
 const TOOLCHAIN: &str = include_str!("../proof/lean-toolchain");
 
@@ -85,9 +85,64 @@ impl Inputs {
     }
 }
 
+pub(super) fn prove(module: &str, args: &[OsString]) -> Result<()> {
+    validate_module(module)?;
+    let out = match args {
+        [] => PathBuf::from(module.rsplit('.').next().unwrap()).with_extension("ndjson"),
+        [flag, path] if flag == "--out" => PathBuf::from(path),
+        _ => return Err("usage: simplicity2lean prove <module> [--out <file.ndjson>]".into()),
+    };
+    if out.extension() != Some("ndjson".as_ref())
+        || out.is_dir()
+        || out.as_os_str().as_encoded_bytes().starts_with(b"--")
+    {
+        return Err("expected an output filename ending in .ndjson".into());
+    }
+
+    let project = project::root();
+    let dir = project.join(module.replace('.', "/"));
+    for file in ["Spec.lean", "Policy.lean", "Skel.lean", "Live.lean"] {
+        let path = dir.join(file);
+        if !path.is_file() {
+            return Err(format!("missing author file {}", path.display()).into());
+        }
+    }
+    let root = read_program(&dir.join("Program.base64"))?.root.cmr();
+    eprintln!("Exporting {module} for {root} using {}", TOOLCHAIN.trim());
+    let status = driver(include_str!("prove.sh"), module, &root.to_string())
+        .arg(std::env::current_dir()?.join(&out))
+        .arg(project)
+        .status()?;
+    if !status.success() {
+        return Err(
+            format!("export failed for {module}.Spec (certified and live required)").into(),
+        );
+    }
+
+    println!("Exported {}", out.display());
+    println!(
+        "Review with simplicity2lean verify {module} --proof {}",
+        project::shell_path(&out)
+    );
+    Ok(())
+}
+
+fn driver(script: &str, module: &str, root: &str) -> Command {
+    let mut cmd = Command::new("bash");
+    cmd.args(["-c", script, "simplicity2lean", module, root])
+        .env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .env("S2L_TOOLCHAIN", TOOLCHAIN.trim())
+        .env(
+            "S2L_ROOTS",
+            include_str!("../proof/roots").replace('\n', " "),
+        );
+    cmd
+}
+
 pub(super) fn verify(module: &str, args: &[OsString]) -> Result<()> {
     validate_module(module)?;
-    let dir = Path::new("lean").join(module.replace('.', "/"));
+    let dir = project::root().join(module.replace('.', "/"));
     let inputs = Inputs::parse(args)?;
     let proof = inputs.proof.as_ref().ok_or("missing --proof <file>")?;
     let policy = inputs
@@ -103,28 +158,14 @@ pub(super) fn verify(module: &str, args: &[OsString]) -> Result<()> {
 
     let rev = spec_revision()?;
     eprintln!("Checking {module}.Policy against {root} ({source})");
-    let status = Command::new("bash")
-        .args([
-            "-c",
-            include_str!("verify.sh"),
-            "simplicity2lean",
-            module,
-            &root,
-        ])
+    let status = driver(include_str!("verify.sh"), module, &root)
         .arg(policy.canonicalize()?)
         .arg(proof.canonicalize()?)
-        .env_remove("BASH_ENV")
-        .env_remove("ENV")
         .env("S2L_REV", rev)
-        .env("S2L_TOOLCHAIN", TOOLCHAIN.trim())
         .env("S2L_CHECK", include_str!("../proof/Check.lean"))
         .env(
             "S2L_STATEMENT",
             include_str!("../lean/Simplicity2Lean/Statement.lean"),
-        )
-        .env(
-            "S2L_ROOTS",
-            include_str!("../proof/roots").replace('\n', " "),
         )
         .status()?;
     if !status.success() {
@@ -186,5 +227,23 @@ mod tests {
             ("ad".repeat(32), "explicit pin")
         );
         Ok(())
+    }
+
+    #[test]
+    fn reject_invalid_prove_requests_before_author_build() {
+        for module in ["..", "X/Y", "Init.Foo", "Demo\nimport Lean"] {
+            assert!(prove(module, &[]).is_err());
+        }
+        for args in [
+            vec!["--out"],
+            vec!["--out", "Policy.lean"],
+            vec!["--cmr", "deadbeef"],
+        ] {
+            let flags = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            assert!(prove("Contracts.Option", &flags)
+                .unwrap_err()
+                .to_string()
+                .contains("ndjson"));
+        }
     }
 }

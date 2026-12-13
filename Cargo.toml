@@ -1,6 +1,6 @@
 [package]
 name = "simplicity2lean"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
@@ -11,7 +11,7 @@ keywords = ["simplicity", "lean4", "formal-verification", "bitcoin", "elements"]
 categories = ["command-line-utilities", "cryptography::cryptocurrencies", "development-tools"]
 include = [
     "/src/**", "/README.md", "/LICENSE", "/LICENSES/*.txt",
-    "/lean/Simplicity2Lean/Statement.lean", "/lean/lake-manifest.json", "/proof/roots",
+    "/lean/Simplicity2Lean/Statement.lean", "/lean/lake-manifest.json", "/lean/lean-toolchain", "/proof/roots",
     "/proof/Check.lean", "/proof/lean-toolchain",
 ]
 

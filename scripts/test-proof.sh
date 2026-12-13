@@ -34,3 +34,21 @@ reject 'Examples.P2PK.alicePk' --policy "$dir/Policy.lean"
 for name in P2MS LastWill HashLoop; do
     just prove "$name"
 done
+
+# Run the installed CLI interface in a separate Lake project. Use the local Lean
+# package here because the versioned Git tag is created after release checks.
+tool="$PWD/$tool"
+example="$PWD/lean/Examples/P2PK"
+export SIMPLICITY_SPEC_REPO="$PWD/$SIMPLICITY_SPEC_REPO"
+ln -s "$PWD/lean" "$dir/toolkit"
+cd "$dir"
+"$tool" init Contracts.Demo
+cd lean
+sed -e '/^git = /d' -e '/^rev = /d' -e 's|^subDir = .*|path = "../toolkit"|' lakefile.toml >local.toml
+mv local.toml lakefile.toml
+"$tool" extract "$example/Program.base64" --module Contracts.Demo --out-dir Contracts/Demo
+for file in Policy Spec; do
+    sed 's/Examples\.P2PK/Contracts.Demo/g' "$example/$file.lean" >"Contracts/Demo/$file.lean"
+done
+"$tool" prove Contracts.Demo
+"$tool" verify Contracts.Demo --proof Demo.ndjson

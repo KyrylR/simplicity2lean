@@ -2,9 +2,47 @@
 
 Prove what every successful execution of a Simplicity program must do and exhibit one successful execution in the formal Elements model. The verifier derives the commitment Merkle root (CMR) from the program with `rust4simplicity`. You choose the policy.
 
+## Start in your own repository
+
+Install the CLI and both toolchains through Cargo and Elan. Run these commands in a project you control. Lake and Lean can execute project code during a build.
+
+```sh
+cargo install simplicity2lean --version 0.3.0 --locked
+elan toolchain install leanprover/lean4:v4.31.0
+elan toolchain install leanprover/lean4:v4.35.0
+simplicity2lean init Contracts.OptionOffer
+```
+
+In a new project, `init` creates `lean/lakefile.toml`, `lean/lean-toolchain` and an optional `lean/Contracts/OptionOffer/Proofs/` directory. It preserves existing configuration and handwritten files. From an existing Lake root it uses that directory. Use `--dir path/to/project` to choose another root. In an existing package, check that the library for your top-level namespace and the `simplicity2lean` dependency are declared.
+
+Given your compiled program in `offer.base64`, extract it from the repository root and enter the Lake project.
+
+```sh
+simplicity2lean extract offer.base64 --module Contracts.OptionOffer --out-dir lean/Contracts/OptionOffer
+cd lean
+lake update
+```
+
+In `Contracts/OptionOffer/`, keep `Program.base64`, `Skel.lean` and `Live.lean` together. Extraction replaces those three files. Both generated Lean files carry a header. You write two more files in the same directory.
+
+- **`Policy.lean`** imports only `Simplicity2Lean.Statement` and defines `Contracts.OptionOffer.Policy`. Review the property separately from the proof.
+- **`Spec.lean`** imports your policy and generated modules and proves `certified` and `live` in that namespace. Import `Simplicity2Lean.Foundation` for helpers including `wp_le`, `wp_eq` and `wp_of_forall`. The last one closes a deterministic suffix once the postcondition holds for every result and trace. See the [proof examples](examples/README.md). Demo keys and test environments live in `Examples.Common`.
+
+Once both theorems are complete, run these commands from the Lake root.
+
+```sh
+lake build Contracts.OptionOffer.Spec
+simplicity2lean prove Contracts.OptionOffer
+simplicity2lean verify Contracts.OptionOffer --proof OptionOffer.ndjson
+```
+
+`prove` computes the CMR from the saved program. It resolves the project's source dependencies with Lake, builds the contract in a separate Lean 4.35 workspace and exports the combined claim. You can omit a handwritten `claim` wrapper. The exporter supports source files under the contract's top-level namespace, the toolkit and its pinned spec. Put extra proof files under that namespace. Arbitrary Lake plugins, build targets and third-party libraries are outside this layout.
+
+The default output is the last component of the module name plus `.ndjson` in the current directory. Use `--out proofs/offer.ndjson` to choose another path. A successful export replaces the previous proof at that path. Only `verify` performs independent replay.
+
 ## Verify an example
 
-Use a trusted checkout of [v0.2.0](https://github.com/KyrylR/simplicity2lean/tree/v0.2.0) with Rust 1.88+, Bash, Git, tar, `sha256sum` or `shasum`, Elan and `just`. The author build and original audit use Lean 4.31.0. Proof exchange uses Lean 4.35.0 for its declaration export and replay tools.
+Use a trusted checkout of [v0.3.0](https://github.com/KyrylR/simplicity2lean/tree/v0.3.0) with Rust 1.88+, Bash, Git, tar, `sha256sum` or `shasum`, Elan and `just`. The author build and original audit use Lean 4.31.0. Proof exchange uses Lean 4.35.0 for its declaration export and replay tools.
 
 ```sh
 elan toolchain install "$(cat lean/lean-toolchain)"
@@ -22,12 +60,12 @@ just verify P2PK 1abc423d746ee0fff5bb8ad259bec3b89d319f08a425d6b8092e9c1c5ec7d46
 
 ## Review someone else's proof
 
-Ask the author to run `just prove P2PK` and send the NDJSON file. In your own checkout, use `just review P2PK /path/to/P2PK.ndjson` with your own policy and program. An optional final pin checks both. Only `prove` and the combined `just verify` run the author build.
+Ask the author to run `simplicity2lean prove Examples.P2PK` and send the NDJSON file. In your own checkout, use `just review P2PK /path/to/P2PK.ndjson` with your own policy and program. An optional final pin checks both. Only `prove` and the combined `just verify` run the author build.
 
 For a standalone review, install the CLI from crates.io with Rust 1.88+ and install Lean through Elan. You also need Bash, Git, tar and either `sha256sum` or `shasum`. You can skip the repository checkout and `just`.
 
 ```sh
-cargo install simplicity2lean --version 0.2.0 --locked
+cargo install simplicity2lean --version 0.3.0 --locked
 elan toolchain install leanprover/lean4:v4.35.0
 ```
 
@@ -45,7 +83,7 @@ simplicity2lean verify Examples.P2PK --proof P2PK.ndjson \
 | `--cmr HEX` alone | Use the 64 hex digits directly, without reading a program |
 | Both flags | Require the decoded program to match the pin before replay |
 
-The default policy is `lean/Examples/P2PK/Policy.lean`. It must define `Examples.P2PK.Policy` and should import only `Simplicity2Lean.Statement`. Other module names map to paths the same way. The verifier fetches the pinned Git revision of `rust4simplicity`. For offline use set `SIMPLICITY_SPEC_REPO` to a trusted local clone containing that revision. It reads the committed tree, ignoring working changes.
+The default policy is `lean/Examples/P2PK/Policy.lean` from the repository root or `Examples/P2PK/Policy.lean` from the Lake root. The same rule applies to the program. It must define `Examples.P2PK.Policy` and should import only `Simplicity2Lean.Statement`. Other module names map to paths the same way. The verifier fetches the pinned Git revision of `rust4simplicity`. For offline use set `SIMPLICITY_SPEC_REPO` to a trusted local clone containing that revision. It reads the committed tree, ignoring working changes.
 
 ## How it works
 
@@ -82,7 +120,7 @@ just verify Examples.LastWill.certified \
 
 This path trusts [the audit script](scripts/lean-audit.sh), the full `Simplicity2Lean` library, the reviewed policy, `Init`, the pinned spec and the Lean 4.31 toolchain. It checks the spec tree digest, declaration ownership, imports and theorem shape, restricts axioms to `propext` and `Quot.sound`, and replays declarations and modules. Lake builds can execute arbitrary code and `.olean` deserialization assumes well-formed files. Prefer portable review for third-party proofs. Keep any legacy `--no-build` audits of third-party objects inside isolation.
 
-## Author a contract
+## Add an example to this toolkit
 
 ```sh
 just extract MyContract examples/my_contract/my_contract.simf

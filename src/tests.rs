@@ -66,7 +66,7 @@ fn check_pair(skel: &str, live: &str) -> Result<()> {
     }
 
     let live = live
-        .strip_prefix("import Test.Skel\n")
+        .strip_prefix(&format!("{GENERATED}\nimport Test.Skel\n"))
         .expect("missing Test.Skel import");
 
     check_lean(&format!("{skel}\n{live}"))
@@ -164,7 +164,9 @@ fn p2pk_canonical_cmr_and_output() -> Result<()> {
         (BitVec.ofNat (nat_lit 32) (nat_lit 154049564)) (BitVec.ofNat (nat_lit 32) (nat_lit 1590154341))";
     assert!(skel.contains(expected_cmr) && skel.contains("wordCmr_eq_fast"));
     assert!(
-        live.starts_with("import Examples.P2PK.Skel\n") && live.contains("w0 : (.word 9 : Ty).Sem")
+        skel.starts_with(&format!("{GENERATED}\nimport Simplicity2Lean\n"))
+            && live.starts_with(&format!("{GENERATED}\nimport Examples.P2PK.Skel\n"))
+            && live.contains("w0 : (.word 9 : Ty).Sem")
     );
 
     Ok(())
@@ -400,4 +402,59 @@ fn write_outputs_rollback() -> Result<()> {
 
     fs::remove_dir_all(&dir)?;
     Ok(())
+}
+
+#[test]
+fn init_preserves_author_files() -> Result<()> {
+    let dir = env::temp_dir().join(format!("simplicity2lean-init-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    project::init("Contracts.OptionOffer", &dir)?;
+    let module = dir.join("Contracts/OptionOffer");
+    let lake = dir.join("lakefile.toml");
+    let version = dir.join("lean-toolchain");
+
+    assert!(module.join("Proofs").is_dir());
+    assert!(!module.join("Spec.lean").exists());
+    assert!(!module.join("Policy.lean").exists());
+    let config = fs::read_to_string(&lake)?;
+    assert!(config.contains(&format!("rev = \"v{}\"", env!("CARGO_PKG_VERSION"))));
+    assert!(config.contains("name = \"Contracts\""));
+    assert_eq!(
+        fs::read_to_string(&version)?,
+        include_str!("../lean/lean-toolchain")
+    );
+
+    fs::write(module.join("Spec.lean"), "my proof")?;
+    fs::write(&version, "my toolchain")?;
+    fs::write(&lake, "my package")?;
+    project::init("Contracts.OptionOffer", &dir)?;
+    assert_eq!(fs::read_to_string(module.join("Spec.lean"))?, "my proof");
+    assert_eq!(fs::read_to_string(version)?, "my toolchain");
+    assert_eq!(fs::read_to_string(&lake)?, "my package");
+    fs::rename(&lake, dir.join("lakefile.lean"))?;
+    project::init("Contracts.Second", &dir)?;
+    assert!(!lake.exists());
+    assert!(dir.join("Contracts/Second/Proofs").is_dir());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn public_foundation() -> Result<()> {
+    check_lean(
+        r#"import Simplicity2Lean.Foundation
+open Simplicity Simplicity2Lean
+
+example {env : ElementsEnv} {k : Skel ElementsJet}
+    (hd : k.isDet = true) (h : env.ix.toNat ≤ 1) :
+    wp ElementsJet.jetSem env k (fun _ _ => env.ix.toNat ≤ 1) .unit [] :=
+  wp_of_forall hd fun _ _ => h
+
+#check wp_le
+#check wp_eq
+#check wp_assert
+#check jet_signed
+#check jet_lookup
+"#,
+    )
 }
